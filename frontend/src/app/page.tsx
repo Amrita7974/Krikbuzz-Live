@@ -20,7 +20,7 @@ const capabilities = [
   {
     icon: MessageSquareText,
     title: "Ball-by-Ball Commentary",
-    description: "Structured delivery updates streamed instantaneously over Socket.IO rooms.",
+    description: "Structured delivery updates streamed instantaneously over native WebSockets.",
   },
   {
     icon: Target,
@@ -87,7 +87,7 @@ export default function HomePage() {
           </h2>
           <p className="mt-0.5 text-sm text-text-secondary">
             Modular frontend services prepared to connect to the Express.js and
-            Socket.IO backend.
+            native WebSocket backend.
           </p>
         </div>
 

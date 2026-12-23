@@ -27,18 +27,19 @@ export const API_ENDPOINTS = {
   },
 } as const;
 
-export const SOCKET_EVENTS = {
-  CONNECT: "connect",
-  DISCONNECT: "disconnect",
-  CONNECT_ERROR: "connect_error",
-  JOIN_MATCH: "match:join",
-  LEAVE_MATCH: "match:leave",
-  SCORE_UPDATED: "match:score_updated",
-  COMMENTARY_ADDED: "match:commentary_added",
-  PREDICTION_LOCKED: "match:prediction_locked",
-  LEADERBOARD_UPDATED: "match:leaderboard_updated",
-  CHAT_MESSAGE: "chat:message",
-  CHAT_SEND: "chat:send",
+export const WS_EVENT_TYPES = {
+  CONNECTION_ACK: "connection:ack",
+  BALL: "ball",
+  LEADERBOARD: "leaderboard",
+  CHAT: "chat",
+  ERROR: "error",
+} as const;
+
+export const WS_CONFIG = {
+  MAX_RECONNECT_ATTEMPTS: 8,
+  BASE_RECONNECT_DELAY_MS: 1000,
+  MAX_RECONNECT_DELAY_MS: 16000,
+  POLICY_VIOLATION_CLOSE_CODE: 1008,
 } as const;
 
 export const USER_ROLES = {

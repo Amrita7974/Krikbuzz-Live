@@ -10,19 +10,45 @@ export type ConnectionStatus =
   | "disconnected"
   | "error";
 
-export interface ServerToClientEvents {
-  "match:score_updated": (payload: MatchDetail) => void;
-  "match:commentary_added": (payload: CommentaryEntry) => void;
-  "match:prediction_locked": (payload: { matchId: string; overNumber: number }) => void;
-  "match:leaderboard_updated": (payload: {
-    matchId: string;
-    entries: LeaderboardEntry[];
-  }) => void;
-  "chat:message": (payload: ChatMessage) => void;
+export interface WsConnectionAckEvent {
+  type: "connection:ack";
+  matchId: string;
+  since: number;
+  connectedAt: string;
 }
 
-export interface ClientToServerEvents {
-  "match:join": (payload: { matchId: string }) => void;
-  "match:leave": (payload: { matchId: string }) => void;
-  "chat:send": (payload: { matchId: string; content: string }) => void;
+export interface WsBallEvent {
+  type: "ball";
+  seq: number;
+  matchId: string;
+  timestamp: string;
+  commentary?: CommentaryEntry;
+  score?: MatchDetail;
 }
+
+export interface WsLeaderboardEvent {
+  type: "leaderboard";
+  matchId: string;
+  entries: LeaderboardEntry[];
+}
+
+export interface WsChatEvent {
+  type: "chat";
+  matchId: string;
+  message: ChatMessage;
+}
+
+export interface WsErrorEvent {
+  type: "error";
+  code: string;
+  message: string;
+}
+
+export type WsServerEvent =
+  | WsConnectionAckEvent
+  | WsBallEvent
+  | WsLeaderboardEvent
+  | WsChatEvent
+  | WsErrorEvent;
+
+export type WsServerEventType = WsServerEvent["type"];

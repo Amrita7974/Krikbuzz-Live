@@ -1,47 +1,43 @@
 "use client";
 
-import { useEffect } from "react";
-import { SOCKET_EVENTS } from "@/constants";
-import { connectSocket, getSocket } from "@/lib/socket";
-import { useAuthStore, useMatchStore } from "@/store";
+import { useEffect, useState } from "react";
+import { getSocket, type MatchWebSocketClient } from "@/lib/socket";
+import { useMatchStore } from "@/store";
 
-export function useSocket(autoConnect = true) {
-  const token = useAuthStore((state) => state.token);
+export interface UseSocketOptions {
+  matchId?: string;
+  since?: number;
+  autoConnect?: boolean;
+}
+
+export function useSocket(options: UseSocketOptions = {}) {
+  const { matchId, since = 0, autoConnect = Boolean(matchId) } = options;
   const connectionStatus = useMatchStore((state) => state.connectionStatus);
   const setConnectionStatus = useMatchStore((state) => state.setConnectionStatus);
+  const [client] = useState<MatchWebSocketClient | null>(() =>
+    typeof window !== "undefined" ? getSocket() : null
+  );
 
   useEffect(() => {
-    if (!autoConnect) return;
-
     const socket = getSocket();
+    const unsubscribeStatus = socket.onStatusChange((status) => {
+      setConnectionStatus(status);
+    });
 
-    const handleConnect = () => setConnectionStatus("connected");
-    const handleDisconnect = () => setConnectionStatus("disconnected");
-    const handleConnectError = () => setConnectionStatus("error");
-    const handleReconnectAttempt = () => setConnectionStatus("reconnecting");
-
-    socket.on(SOCKET_EVENTS.CONNECT, handleConnect);
-    socket.on(SOCKET_EVENTS.DISCONNECT, handleDisconnect);
-    socket.on(SOCKET_EVENTS.CONNECT_ERROR, handleConnectError);
-    socket.io.on("reconnect_attempt", handleReconnectAttempt);
-
-    if (!socket.connected) {
-      setConnectionStatus("connecting");
-      connectSocket(token);
-    } else {
-      setConnectionStatus("connected");
+    if (autoConnect && matchId) {
+      socket.connect({ matchId, since });
     }
 
     return () => {
-      socket.off(SOCKET_EVENTS.CONNECT, handleConnect);
-      socket.off(SOCKET_EVENTS.DISCONNECT, handleDisconnect);
-      socket.off(SOCKET_EVENTS.CONNECT_ERROR, handleConnectError);
-      socket.io.off("reconnect_attempt", handleReconnectAttempt);
+      unsubscribeStatus();
+      if (autoConnect && matchId) {
+        socket.disconnect();
+      }
     };
-  }, [autoConnect, token, setConnectionStatus]);
+  }, [autoConnect, matchId, since, setConnectionStatus]);
 
   return {
-    socket: autoConnect ? getSocket() : null,
+    socket: autoConnect && matchId ? client : null,
     connectionStatus,
   };
 }
