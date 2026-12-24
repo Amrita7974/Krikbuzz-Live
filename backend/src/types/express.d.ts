@@ -6,6 +6,11 @@ declare global {
     interface Request {
       user?: AuthenticatedUser;
     }
+
+    interface Locals {
+      validatedQuery?: Record<string, unknown>;
+      validatedParams?: Record<string, unknown>;
+    }
   }
 }
 

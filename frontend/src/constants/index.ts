@@ -14,7 +14,6 @@ export const API_ENDPOINTS = {
     LOGIN: "/auth/login",
     SIGNUP: "/auth/signup",
     ME: "/auth/me",
-    LOGOUT: "/auth/logout",
   },
   MATCHES: {
     LIST: "/matches",

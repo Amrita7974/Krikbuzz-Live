@@ -1,5 +1,6 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useForm } from "react-hook-form";
@@ -7,6 +8,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { UserPlus } from "lucide-react";
 import toast from "react-hot-toast";
 import { ROUTES } from "@/constants";
+import { useAuth } from "@/hooks";
 import { authService } from "@/services";
 import { useAuthStore } from "@/store";
 import type { ApiError } from "@/types";
@@ -15,11 +17,20 @@ import { Button, Card, CardContent, Input } from "@/components/common";
 
 export function SignupForm() {
   const router = useRouter();
+  const { isAuthenticated, isHydrated } = useAuth();
   const setSession = useAuthStore((state) => state.setSession);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isHydrated && isAuthenticated) {
+      router.replace(ROUTES.HOME);
+    }
+  }, [isHydrated, isAuthenticated, router]);
 
   const {
     register,
     handleSubmit,
+    setError,
     formState: { errors, isSubmitting },
   } = useForm<SignupFormValues>({
     resolver: zodResolver(signupSchema),
@@ -28,24 +39,34 @@ export function SignupForm() {
       email: "",
       password: "",
       confirmPassword: "",
-      role: "fan",
     },
   });
 
   const onSubmit = async (values: SignupFormValues) => {
+    setFormError(null);
     try {
       const response = await authService.signup({
         name: values.name,
         email: values.email,
         password: values.password,
-        role: values.role,
       });
       setSession(response.user, response.token);
       toast.success("Account created");
-      router.push(ROUTES.HOME);
+      router.replace(ROUTES.HOME);
     } catch (error) {
       const apiError = error as ApiError;
-      toast.error(apiError.message || "Unable to create account.");
+      if (apiError.details?.name?.[0]) {
+        setError("name", { message: apiError.details.name[0] });
+      }
+      if (apiError.details?.email?.[0]) {
+        setError("email", { message: apiError.details.email[0] });
+      }
+      if (apiError.details?.password?.[0]) {
+        setError("password", { message: apiError.details.password[0] });
+      }
+      const message = apiError.message || "Unable to create account.";
+      setFormError(message);
+      toast.error(message);
     }
   };
 
@@ -62,11 +83,21 @@ export function SignupForm() {
         </div>
 
         <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-4">
+          {formError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-live/35 bg-live/10 px-3.5 py-2.5 text-sm text-red-300"
+            >
+              {formError}
+            </div>
+          )}
+
           <Input
             label="Full name"
             type="text"
             autoComplete="name"
             placeholder="Your name"
+            disabled={isSubmitting}
             error={errors.name?.message}
             {...register("name")}
           />
@@ -76,37 +107,17 @@ export function SignupForm() {
             type="email"
             autoComplete="email"
             placeholder="you@example.com"
+            disabled={isSubmitting}
             error={errors.email?.message}
             {...register("email")}
           />
-
-          <div className="space-y-1.5">
-            <label
-              htmlFor="role"
-              className="block text-sm font-medium text-text-primary"
-            >
-              Account role
-            </label>
-            <select
-              id="role"
-              className="h-10 w-full rounded-lg border border-border bg-canvas px-3 text-sm text-text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:border-accent"
-              {...register("role")}
-            >
-              <option value="fan">Fan</option>
-              <option value="admin">Admin</option>
-            </select>
-            {errors.role && (
-              <p role="alert" className="text-xs text-red-400">
-                {errors.role.message}
-              </p>
-            )}
-          </div>
 
           <Input
             label="Password"
             type="password"
             autoComplete="new-password"
             placeholder="Minimum 8 characters"
+            disabled={isSubmitting}
             error={errors.password?.message}
             {...register("password")}
           />
@@ -116,6 +127,7 @@ export function SignupForm() {
             type="password"
             autoComplete="new-password"
             placeholder="Re-enter your password"
+            disabled={isSubmitting}
             error={errors.confirmPassword?.message}
             {...register("confirmPassword")}
           />
@@ -127,7 +139,7 @@ export function SignupForm() {
             className="w-full mt-2"
           >
             <UserPlus className="h-4 w-4" aria-hidden="true" />
-            Create account
+            {isSubmitting ? "Creating account..." : "Create account"}
           </Button>
         </form>
 

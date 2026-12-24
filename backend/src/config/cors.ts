@@ -1,4 +1,5 @@
 import type { CorsOptions } from "cors";
+import { AppError } from "../utils/errors";
 import { env } from "./env";
 
 const allowedOrigins = new Set<string>([env.FRONTEND_URL.replace(/\/+$/, "")]);
@@ -17,7 +18,11 @@ export const corsOptions: CorsOptions = {
       return;
     }
 
-    callback(new Error(`Origin not allowed by CORS: ${origin}`));
+    callback(
+      new AppError(403, "CORS policy rejected this origin", {
+        code: "CORS_FORBIDDEN",
+      })
+    );
   },
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],

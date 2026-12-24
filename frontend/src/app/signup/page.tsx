@@ -3,7 +3,7 @@ import { SignupForm } from "@/components/auth";
 
 export const metadata: Metadata = {
   title: "Sign up",
-  description: "Create a Krikbuzz Live fan or admin account.",
+  description: "Create a Krikbuzz Live fan account.",
 };
 
 export default function SignupPage() {

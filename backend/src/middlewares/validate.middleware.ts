@@ -8,18 +8,24 @@ interface RequestSchemas {
 }
 
 export function validateRequest(schemas: RequestSchemas) {
-  return (req: Request, _res: Response, next: NextFunction): void => {
+  return (req: Request, res: Response, next: NextFunction): void => {
     try {
       if (schemas.body) {
         req.body = schemas.body.parse(req.body);
       }
+      // Express 5 exposes req.query as a read-only getter returning a fresh object,
+      // so store coerced query/params values on res.locals instead of mutating req.query.
       if (schemas.query) {
-        const parsedQuery = schemas.query.parse(req.query);
-        Object.assign(req.query, parsedQuery);
+        res.locals.validatedQuery = schemas.query.parse(req.query) as Record<
+          string,
+          unknown
+        >;
       }
       if (schemas.params) {
-        const parsedParams = schemas.params.parse(req.params);
-        Object.assign(req.params, parsedParams);
+        res.locals.validatedParams = schemas.params.parse(req.params) as Record<
+          string,
+          unknown
+        >;
       }
       next();
     } catch (error) {

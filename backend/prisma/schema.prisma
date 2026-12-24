@@ -8,21 +8,226 @@ datasource db {
   provider = "postgresql"
 }
 
-// Foundation schema models. Full match, commentary, prediction, leaderboard,
-// and chat models will be added before running initial migrations.
+// =============================================================================
+// Enums
+// =============================================================================
+
 enum UserRole {
   FAN
   ADMIN
 }
 
+enum MatchFormat {
+  T10
+  T20
+  ODI
+  TEST
+}
+
+enum MatchStatus {
+  UPCOMING
+  LIVE
+  INNINGS_BREAK
+  COMPLETED
+  ABANDONED
+}
+
+enum InningsStatus {
+  NOT_STARTED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum DeliveryType {
+  NORMAL
+  WIDE
+  NO_BALL
+  BYE
+  LEG_BYE
+  PENALTY
+}
+
+// Exact prediction buckets enforced natively at the PostgreSQL enum level.
+enum PredictionBucket {
+  ZERO_TO_FIVE @map("0-5")
+  SIX_TO_TEN   @map("6-10")
+  ELEVEN_PLUS  @map("11+")
+}
+
+enum ChatModerationStatus {
+  PENDING
+  APPROVED
+  FLAGGED
+  BLOCKED
+}
+
+// =============================================================================
+// Core Models
+// =============================================================================
+
 model User {
   id           String   @id @default(cuid())
-  name         String
-  email        String   @unique
-  passwordHash String
+  name         String   @db.VarChar(100)
+  email        String   @unique @db.VarChar(255)
+  passwordHash String   @db.VarChar(255)
   role         UserRole @default(FAN)
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 
+  predictions  Prediction[]
+  chatMessages ChatMessage[]
+
   @@map("users")
+}
+
+// Supports explicit stable IDs (e.g. "demo") as well as generated CUIDs.
+model Match {
+  id                 String      @id @default(cuid())
+  title              String      @db.VarChar(160)
+  seriesName         String?     @db.VarChar(120)
+  format             MatchFormat @default(T20)
+  homeTeamName       String      @db.VarChar(100)
+  homeTeamCode       String      @db.VarChar(10)
+  awayTeamName       String      @db.VarChar(100)
+  awayTeamCode       String      @db.VarChar(10)
+  venue              String?     @db.VarChar(160)
+  startTime          DateTime?
+  tossNote           String?     @db.VarChar(255)
+  statusNote         String?     @db.VarChar(255)
+  oversPerInnings    Int         @default(20)
+  status             MatchStatus @default(UPCOMING)
+  currentInnings     Int         @default(1)
+  // 1-based over currently in progress (aligns with Prediction.overNumber).
+  currentOver        Int         @default(1)
+  // Legal balls completed in the current over (0..6). Six legal balls complete an over.
+  currentBall        Int         @default(0)
+  // Highest committed Delivery.seq for fast catch-up metadata; update in same tx as Delivery insert.
+  latestSeq          Int         @default(0)
+  predictionOpenOver Int?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  innings      Innings[]
+  deliveries   Delivery[]
+  predictions  Prediction[]
+  chatMessages ChatMessage[]
+  commentaries Commentary[]
+
+  @@index([status, startTime])
+  @@map("matches")
+}
+
+model Innings {
+  id            String        @id @default(cuid())
+  matchId       String
+  inningsNumber Int
+  battingTeam   String        @db.VarChar(100)
+  bowlingTeam   String        @db.VarChar(100)
+  totalRuns     Int           @default(0)
+  wickets       Int           @default(0)
+  // Authoritative ball count for overs display: floor(legalBalls / 6).(legalBalls % 6).
+  legalBalls    Int           @default(0)
+  extras        Int           @default(0)
+  target        Int?
+  status        InningsStatus @default(NOT_STARTED)
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  match      Match      @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  deliveries Delivery[]
+
+  @@unique([matchId, inningsNumber])
+  @@index([matchId, status])
+  @@map("innings")
+}
+
+// Immutable ball-by-ball source of truth for score calculation and WS replay.
+// Convention:
+// - seq: strictly increasing integer per match (1, 2, 3, ...), unique per matchId.
+// - overNumber: 1-based over number matching Prediction.overNumber.
+// - ballNumber: legal ball index within the over (1..6); illegal balls retain the
+//   upcoming legal ball slot (or current legal ball count) while setting isLegal = false.
+// - runs: runs off the bat; extraRuns: wides, no-ball penalty, byes, leg-byes, penalties.
+model Delivery {
+  id            String       @id @default(cuid())
+  matchId       String
+  inningsId     String
+  seq           Int
+  overNumber    Int
+  ballNumber    Int
+  batter        String       @db.VarChar(100)
+  nonStriker    String?      @db.VarChar(100)
+  bowler        String       @db.VarChar(100)
+  runs          Int          @default(0)
+  extraRuns     Int          @default(0)
+  wickets       Int          @default(0)
+  wicketPlayer  String?      @db.VarChar(100)
+  dismissalType String?      @db.VarChar(40)
+  deliveryType  DeliveryType @default(NORMAL)
+  isLegal       Boolean      @default(true)
+  createdAt     DateTime     @default(now())
+
+  match      Match       @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  innings    Innings     @relation(fields: [inningsId], references: [id], onDelete: Cascade)
+  commentary Commentary?
+
+  // Unique composite B-tree index covers both matchId lookups and (matchId, seq > ?) replay scans.
+  @@unique([matchId, seq])
+  // Composite index covers inningsId scorecard queries and over-by-over scoring aggregations.
+  @@index([inningsId, overNumber, seq])
+  @@map("deliveries")
+}
+
+model Prediction {
+  id            String           @id @default(cuid())
+  matchId       String
+  userId        String
+  inningsNumber Int
+  overNumber    Int
+  bucket        PredictionBucket
+  points        Int?
+  lockedAt      DateTime?
+  scoredAt      DateTime?
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([matchId, userId, inningsNumber, overNumber])
+  @@index([matchId, inningsNumber, overNumber])
+  @@index([matchId, points])
+  @@index([userId, createdAt])
+  @@map("predictions")
+}
+
+model ChatMessage {
+  id               String               @id @default(cuid())
+  matchId          String
+  userId           String
+  text             String               @db.VarChar(500)
+  moderationStatus ChatModerationStatus @default(PENDING)
+  moderationReason String?              @db.VarChar(255)
+  createdAt        DateTime             @default(now())
+
+  match Match @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  user  User  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([matchId, moderationStatus, createdAt])
+  @@index([userId, createdAt])
+  @@map("chat_messages")
+}
+
+model Commentary {
+  id         String   @id @default(cuid())
+  matchId    String
+  deliveryId String   @unique
+  text       String   @db.Text
+  createdAt  DateTime @default(now())
+
+  match    Match    @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  delivery Delivery @relation(fields: [deliveryId], references: [id], onDelete: Cascade)
+
+  @@index([matchId, createdAt])
+  @@map("commentaries")
 }

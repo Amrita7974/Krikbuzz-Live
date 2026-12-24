@@ -5,13 +5,11 @@ import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { LogOut, Menu, ShieldCheck, User as UserIcon, X } from "lucide-react";
-import toast from "react-hot-toast";
 import { APP_NAME, ROUTES } from "@/constants";
-import { useMounted } from "@/hooks";
-import { authService } from "@/services";
-import { useAuthStore, useMatchStore, useUIStore } from "@/store";
+import { useAuth, useMounted } from "@/hooks";
+import { useMatchStore, useUIStore } from "@/store";
 import { cn } from "@/utils";
-import { Badge, Button, ConnectionBadge } from "@/components/common";
+import { Badge, Button, ConnectionBadge, Skeleton } from "@/components/common";
 
 const navItems = [
   { href: ROUTES.HOME, label: "Live Matches" },
@@ -62,24 +60,11 @@ function DesktopNavLinksFallback() {
 
 export function Navbar() {
   const mounted = useMounted();
-  const user = useAuthStore((state) => state.user);
-  const clearSession = useAuthStore((state) => state.clearSession);
+  const { user, isLoading, logout } = useAuth();
   const connectionStatus = useMatchStore((state) => state.connectionStatus);
   const isMobileNavOpen = useUIStore((state) => state.isMobileNavOpen);
   const toggleMobileNav = useUIStore((state) => state.toggleMobileNav);
   const setMobileNavOpen = useUIStore((state) => state.setMobileNavOpen);
-
-  const handleLogout = async () => {
-    try {
-      await authService.logout();
-    } catch {
-      // Clear local session even if backend logout endpoint is unavailable
-    } finally {
-      clearSession();
-      setMobileNavOpen(false);
-      toast.success("Signed out");
-    }
-  };
 
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-canvas/90 backdrop-blur-md">
@@ -113,7 +98,9 @@ export function Navbar() {
             <ConnectionBadge status={connectionStatus} />
           )}
 
-          {mounted && user ? (
+          {mounted && isLoading ? (
+            <Skeleton className="h-9 w-36 rounded-lg" />
+          ) : mounted && user ? (
             <div className="flex items-center gap-2.5">
               <div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-3 py-1.5">
                 {user.role === "admin" ? (
@@ -128,7 +115,7 @@ export function Navbar() {
                   {user.role}
                 </Badge>
               </div>
-              <Button variant="ghost" size="sm" onClick={handleLogout}>
+              <Button variant="ghost" size="sm" onClick={() => logout(ROUTES.LOGIN)}>
                 <LogOut className="h-4 w-4" aria-hidden="true" />
                 Sign out
               </Button>
@@ -186,7 +173,9 @@ export function Navbar() {
           </nav>
 
           <div className="mt-4 border-t border-border pt-4">
-            {mounted && user ? (
+            {mounted && isLoading ? (
+              <Skeleton className="h-10 w-full rounded-lg" />
+            ) : mounted && user ? (
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
                   <span className="text-sm font-medium text-text-primary">
@@ -196,7 +185,7 @@ export function Navbar() {
                     {user.role}
                   </Badge>
                 </div>
-                <Button variant="ghost" size="sm" onClick={handleLogout}>
+                <Button variant="ghost" size="sm" onClick={() => logout(ROUTES.LOGIN)}>
                   <LogOut className="h-4 w-4" aria-hidden="true" />
                   Sign out
                 </Button>

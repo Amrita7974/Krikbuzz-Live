@@ -4,6 +4,7 @@ import { useEffect, type ReactNode } from "react";
 import { Toaster } from "react-hot-toast";
 import { authService } from "@/services";
 import { useAuthStore } from "@/store";
+import type { ApiError } from "@/types";
 
 interface AppProvidersProps {
   children: ReactNode;
@@ -14,6 +15,7 @@ export function AppProviders({ children }: AppProvidersProps) {
   const token = useAuthStore((state) => state.token);
   const user = useAuthStore((state) => state.user);
   const setUser = useAuthStore((state) => state.setUser);
+  const setLoading = useAuthStore((state) => state.setLoading);
   const clearSession = useAuthStore((state) => state.clearSession);
 
   useEffect(() => {
@@ -24,19 +26,29 @@ export function AppProviders({ children }: AppProvidersProps) {
     if (!token || user) return;
 
     let cancelled = false;
+
     authService
       .getCurrentUser()
       .then((fetchedUser) => {
-        if (!cancelled) setUser(fetchedUser);
+        if (!cancelled) {
+          setUser(fetchedUser);
+        }
       })
-      .catch(() => {
-        if (!cancelled) clearSession();
+      .catch((error: ApiError) => {
+        if (cancelled) return;
+        // Clear expired, invalid, or revoked-user tokens immediately.
+        if (error.status === 401 || error.status === 403) {
+          clearSession();
+          return;
+        }
+        // Keep unverified user null on transient network failures without discarding the token.
+        setLoading(false);
       });
 
     return () => {
       cancelled = true;
     };
-  }, [token, user, setUser, clearSession]);
+  }, [token, user, setUser, setLoading, clearSession]);
 
   return (
     <>

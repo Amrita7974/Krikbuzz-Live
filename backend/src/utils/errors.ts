@@ -45,3 +45,21 @@ export function createBadRequestError(
 ): AppError {
   return new AppError(400, message, { code: "BAD_REQUEST", details });
 }
+
+export function createConflictError(
+  message = "Resource already exists"
+): AppError {
+  return new AppError(409, message, { code: "CONFLICT" });
+}
+
+export function createServiceUnavailableError(
+  message = "Service is temporarily unavailable"
+): AppError {
+  return new AppError(503, message, { code: "SERVICE_UNAVAILABLE" });
+}
+
+export function createTooManyRequestsError(
+  message = "Too many requests. Please try again later."
+): AppError {
+  return new AppError(429, message, { code: "RATE_LIMITED" });
+}

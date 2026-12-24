@@ -7,6 +7,7 @@ import { apiRouter } from "./routes";
 
 export function createApp(): Express {
   const app = express();
+  app.disable("x-powered-by");
 
   app.use(helmet());
   app.use(cors(corsOptions));

@@ -14,14 +14,18 @@ export interface LoginPayload {
   password: string;
 }
 
+// Public signup never sends a role field; the server always assigns "fan".
 export interface SignupPayload {
   name: string;
   email: string;
   password: string;
-  role?: UserRole;
 }
 
 export interface AuthResponse {
-  user: User;
   token: string;
+  user: User;
+}
+
+export interface CurrentUserResponse {
+  user: User;
 }

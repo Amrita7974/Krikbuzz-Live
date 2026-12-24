@@ -7,8 +7,8 @@ export default defineConfig({
     path: "prisma/migrations",
   },
   datasource: {
-    // Loaded from .env at CLI runtime. Empty fallback allows `prisma generate`
-    // to run during foundation setup before a Neon DATABASE_URL is configured.
-    url: process.env.DATABASE_URL ?? "",
+    // Prefer DIRECT_DATABASE_URL (non-pooler Neon host) for Prisma Migrate advisory locks
+    // and DDL. Falls back to DATABASE_URL when unset, or "" so `prisma generate` works offline.
+    url: process.env.DIRECT_DATABASE_URL || process.env.DATABASE_URL || "",
   },
 });

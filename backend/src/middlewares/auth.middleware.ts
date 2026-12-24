@@ -3,54 +3,58 @@ import jwt from "jsonwebtoken";
 import { env } from "../config/env";
 import type { JwtTokenPayload, UserRole } from "../types/auth";
 import { createForbiddenError, createUnauthorizedError } from "../utils/errors";
+import { isApiRole } from "../utils/roles";
+
+const BEARER_HEADER_PATTERN = /^Bearer\s+(\S+)$/;
 
 function extractBearerToken(req: Request): string | null {
   const header = req.headers.authorization;
-  if (!header || !header.startsWith("Bearer ")) {
+  if (typeof header !== "string") {
     return null;
   }
-  const token = header.slice(7).trim();
-  return token.length > 0 ? token : null;
+  const match = BEARER_HEADER_PATTERN.exec(header.trim());
+  return match ? match[1] : null;
 }
 
-function isValidRole(value: unknown): value is UserRole {
-  return value === "fan" || value === "admin";
-}
-
-export function authenticate(
-  req: Request,
-  _res: Response,
-  next: NextFunction
-): void {
-  const token = extractBearerToken(req);
-  if (!token) {
-    next(createUnauthorizedError("Missing or malformed authorization token"));
-    return;
-  }
-
-  try {
-    const decoded = jwt.verify(token, env.JWT_SECRET) as JwtTokenPayload;
-
-    if (
-      !decoded ||
-      typeof decoded.sub !== "string" ||
-      typeof decoded.email !== "string" ||
-      !isValidRole(decoded.role)
-    ) {
-      next(createUnauthorizedError("Invalid token payload"));
+export function createAuthenticateMiddleware(secret: string = env.JWT_SECRET) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      next(createUnauthorizedError("Missing or malformed authorization token"));
       return;
     }
 
-    req.user = {
-      id: decoded.sub,
-      email: decoded.email,
-      role: decoded.role,
-    };
-    next();
-  } catch {
-    next(createUnauthorizedError("Invalid or expired token"));
-  }
+    try {
+      const decoded = jwt.verify(token, secret, {
+        algorithms: ["HS256"],
+      }) as JwtTokenPayload;
+
+      if (
+        !decoded ||
+        typeof decoded !== "object" ||
+        typeof decoded.sub !== "string" ||
+        decoded.sub.trim().length === 0 ||
+        typeof decoded.email !== "string" ||
+        decoded.email.trim().length === 0 ||
+        !isApiRole(decoded.role)
+      ) {
+        next(createUnauthorizedError("Invalid token payload"));
+        return;
+      }
+
+      req.user = {
+        id: decoded.sub,
+        email: decoded.email,
+        role: decoded.role,
+      };
+      next();
+    } catch {
+      next(createUnauthorizedError("Invalid or expired token"));
+    }
+  };
 }
+
+export const authenticate = createAuthenticateMiddleware();
 
 export function requireRole(...allowedRoles: UserRole[]) {
   return (req: Request, _res: Response, next: NextFunction): void => {
@@ -67,3 +71,6 @@ export function requireRole(...allowedRoles: UserRole[]) {
     next();
   };
 }
+
+export const requireAdmin = requireRole("admin");
+export const requireFan = requireRole("fan");

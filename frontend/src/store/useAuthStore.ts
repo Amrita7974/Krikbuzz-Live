@@ -29,16 +29,16 @@ export const useAuthStore = create<AuthState>((set) => ({
         // Ignore storage write failures (e.g., private mode quotas)
       }
     }
-    set({ user, token, isHydrated: true });
+    set({ user, token, isHydrated: true, isLoading: false });
   },
 
-  setUser: (user) => set({ user }),
+  setUser: (user) => set({ user, isLoading: false }),
 
   setLoading: (isLoading) => set({ isLoading }),
 
   hydrate: () => {
     if (typeof window === "undefined") {
-      set({ isHydrated: true });
+      set({ isHydrated: true, isLoading: false });
       return;
     }
     let storedToken: string | null = null;
@@ -47,7 +47,11 @@ export const useAuthStore = create<AuthState>((set) => ({
     } catch {
       storedToken = null;
     }
-    set({ token: storedToken, isHydrated: true });
+    set({
+      token: storedToken,
+      isHydrated: true,
+      isLoading: Boolean(storedToken),
+    });
   },
 
   clearSession: () => {
@@ -59,6 +63,6 @@ export const useAuthStore = create<AuthState>((set) => ({
       }
     }
     disconnectSocket();
-    set({ user: null, token: null });
+    set({ user: null, token: null, isHydrated: true, isLoading: false });
   },
 }));

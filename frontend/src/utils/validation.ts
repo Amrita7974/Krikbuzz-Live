@@ -1,8 +1,11 @@
 import { z } from "zod";
 
 export const loginSchema = z.object({
-  email: z.email("Enter a valid email address."),
-  password: z.string().min(6, "Password must be at least 6 characters."),
+  email: z.string().trim().toLowerCase().pipe(z.email("Enter a valid email address.")),
+  password: z
+    .string()
+    .min(1, "Password is required.")
+    .max(72, "Password must be 72 characters or fewer."),
 });
 
 export type LoginFormValues = z.infer<typeof loginSchema>;
@@ -13,14 +16,13 @@ export const signupSchema = z
       .string()
       .trim()
       .min(2, "Full name must be at least 2 characters.")
-      .max(60, "Full name must be under 60 characters."),
-    email: z.email("Enter a valid email address."),
+      .max(100, "Full name must be under 100 characters."),
+    email: z.string().trim().toLowerCase().pipe(z.email("Enter a valid email address.")),
     password: z
       .string()
       .min(8, "Password must be at least 8 characters.")
-      .max(100, "Password is too long."),
+      .max(72, "Password must be 72 characters or fewer."),
     confirmPassword: z.string(),
-    role: z.enum(["fan", "admin"]),
   })
   .refine((data) => data.password === data.confirmPassword, {
     path: ["confirmPassword"],
