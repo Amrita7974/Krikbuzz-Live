@@ -1,6 +1,6 @@
 "use client";
 
-import { MessageSquareText } from "lucide-react";
+import { AlertCircle, MessageSquareText, Sparkles } from "lucide-react";
 import type { BallOutcome, CommentaryEntry } from "@/types";
 import { formatClockTime } from "@/utils";
 import {
@@ -18,6 +18,8 @@ interface CommentaryPanelProps {
   entries: CommentaryEntry[];
   isLoading: boolean;
   error: string | null;
+  aiAvailable?: boolean | null;
+  aiMessage?: string | null;
   onRetry?: () => void;
 }
 
@@ -37,6 +39,8 @@ export function CommentaryPanel({
   entries,
   isLoading,
   error,
+  aiAvailable,
+  aiMessage,
   onRetry,
 }: CommentaryPanelProps) {
   if (isLoading) {
@@ -59,52 +63,84 @@ export function CommentaryPanel({
     return <ErrorState title="Commentary unavailable" message={error} onRetry={onRetry} />;
   }
 
-  if (entries.length === 0) {
-    return (
-      <EmptyState
-        icon={MessageSquareText}
-        title="No ball-by-ball commentary yet"
-        description="Deliveries streamed over WebSockets and fetched from the commentary API will appear here in real time."
-      />
-    );
-  }
-
   return (
     <Card className="overflow-hidden">
-      <CardHeader>
-        <CardTitle>Ball-by-Ball Commentary</CardTitle>
-        <Badge variant="neutral">{entries.length} events</Badge>
+      <CardHeader className="flex-wrap gap-2">
+        <CardTitle>Ball-by-Ball Feed &amp; Commentary</CardTitle>
+        <div className="flex flex-wrap items-center gap-2">
+          {aiAvailable === true && (
+            <Badge variant="accent">
+              <Sparkles className="mr-1 h-3 w-3" aria-hidden="true" />
+              AI Active
+            </Badge>
+          )}
+          {aiAvailable === false && (
+            <Badge variant="warning">AI Unavailable</Badge>
+          )}
+          <Badge variant="neutral">{entries.length} events</Badge>
+        </div>
       </CardHeader>
-      <ul className="divide-y divide-border" aria-live="polite">
-        {entries.map((entry) => {
-          const outcomeMeta = outcomeBadgeMap[entry.outcome];
-          const badgeLabel =
-            entry.outcome === "run" ? String(entry.runsScored) : outcomeMeta.label;
 
-          return (
-            <li
-              key={entry.id}
-              className="flex flex-col gap-2 px-5 py-4 sm:flex-row sm:items-start sm:gap-4"
-            >
-              <div className="flex items-center gap-2 sm:w-28 sm:shrink-0">
-                <span className="font-mono text-xs font-semibold text-text-secondary tabular-nums">
-                  {entry.ballLabel}
-                </span>
-                <Badge variant={outcomeMeta.variant}>{badgeLabel}</Badge>
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="text-sm leading-relaxed text-text-primary">
-                  {entry.text}
-                </p>
-                <p className="mt-1 text-xs text-text-muted">
-                  {entry.bowlerName} to {entry.batterName}
-                  {entry.timestamp ? ` · ${formatClockTime(entry.timestamp)}` : ""}
-                </p>
-              </div>
-            </li>
-          );
-        })}
-      </ul>
+      {aiAvailable === false && (
+        <div
+          role="status"
+          className="flex items-start gap-2.5 border-b border-border bg-canvas/60 px-5 py-3 text-xs text-text-secondary"
+        >
+          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" aria-hidden="true" />
+          <p>
+            {aiMessage ||
+              "Live AI commentary is unavailable because GEMINI_API_KEY is not configured. Factual persisted ball events continue streaming normally."}
+          </p>
+        </div>
+      )}
+
+      {entries.length === 0 ? (
+        <div className="p-6">
+          <EmptyState
+            icon={MessageSquareText}
+            title="No ball-by-ball events yet"
+            description="Committed deliveries streamed over WebSockets will appear here in real time."
+            className="border-0 bg-transparent"
+          />
+        </div>
+      ) : (
+        <ul className="divide-y divide-border" aria-live="polite">
+          {entries.map((entry) => {
+            const outcomeMeta = outcomeBadgeMap[entry.outcome];
+            const badgeLabel =
+              entry.outcome === "run" ? String(entry.runsScored) : outcomeMeta.label;
+            const hasAiText = Boolean(entry.aiText);
+
+            return (
+              <li
+                key={entry.id}
+                className="flex flex-col gap-2 px-5 py-4 sm:flex-row sm:items-start sm:gap-4"
+              >
+                <div className="flex items-center gap-2 sm:w-28 sm:shrink-0">
+                  <span className="font-mono text-xs font-semibold text-text-secondary tabular-nums">
+                    {entry.ballLabel}
+                  </span>
+                  <Badge variant={outcomeMeta.variant}>{badgeLabel}</Badge>
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm leading-relaxed text-text-primary">
+                    {hasAiText ? entry.aiText : entry.text}
+                  </p>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                    <span>
+                      {entry.bowlerName} to {entry.batterName}
+                      {entry.timestamp ? ` · ${formatClockTime(entry.timestamp)}` : ""}
+                    </span>
+                    {hasAiText && (
+                      <Badge variant="accent">AI</Badge>
+                    )}
+                  </div>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </Card>
   );
 }

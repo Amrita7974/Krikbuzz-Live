@@ -1,20 +1,29 @@
 import { API_ENDPOINTS } from "@/constants";
 import { apiClient } from "@/lib/api";
-import type { ApiResponse, ChatMessage } from "@/types";
+import type { ChatMessage } from "@/types";
+
+interface ChatMessagesResponse {
+  messages: ChatMessage[];
+}
+
+interface ChatMessageResponse {
+  message: ChatMessage;
+}
 
 export const chatService = {
-  async getMessages(matchId: string): Promise<ChatMessage[]> {
-    const { data } = await apiClient.get<ApiResponse<ChatMessage[]>>(
-      API_ENDPOINTS.MATCHES.CHAT(matchId)
+  async getMessages(matchId: string, limit = 50): Promise<ChatMessage[]> {
+    const { data } = await apiClient.get<ChatMessagesResponse>(
+      API_ENDPOINTS.MATCHES.CHAT(matchId),
+      { params: { limit } }
     );
-    return data.data;
+    return data.messages;
   },
 
-  async postMessage(matchId: string, content: string): Promise<ChatMessage> {
-    const { data } = await apiClient.post<ApiResponse<ChatMessage>>(
+  async postMessage(matchId: string, text: string): Promise<ChatMessage> {
+    const { data } = await apiClient.post<ChatMessageResponse>(
       API_ENDPOINTS.MATCHES.CHAT(matchId),
-      { content }
+      { text }
     );
-    return data.data;
+    return data.message;
   },
 };

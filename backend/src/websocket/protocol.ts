@@ -1,5 +1,9 @@
+import type { DeliveryType } from "../generated/prisma/enums";
+import type { MatchDetailDto } from "../types/match";
+
 export const WS_CLOSE_CODES = {
   POLICY_VIOLATION: 1008,
+  INTERNAL_ERROR: 1011,
 } as const;
 
 export const MATCH_ID_PATTERN = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -26,13 +30,43 @@ export interface WsConnectionAckEvent {
   connectedAt: string;
 }
 
+export interface WsInningsSummary {
+  inningsNumber: number;
+  battingTeam: string;
+  bowlingTeam: string;
+  totalRuns: number;
+  wickets: number;
+  legalBalls: number;
+  extras: number;
+  overs: number;
+  balls: number;
+  oversDisplay: string;
+  runRate: number;
+  target: number | null;
+  requiredRunRate: number | null;
+  status: string;
+}
+
 export interface WsBallEvent {
   type: "ball";
   seq: number;
   matchId: string;
+  inningsNumber: number;
+  overNumber: number;
+  ballNumber: number;
+  batter: string;
+  nonStriker: string | null;
+  bowler: string;
+  runs: number;
+  extraRuns: number;
+  wickets: number;
+  deliveryType: DeliveryType;
+  isLegal: boolean;
+  wicketPlayer: string | null;
+  dismissalType: string | null;
   timestamp: string;
-  commentary?: Record<string, unknown>;
-  score?: Record<string, unknown>;
+  innings?: WsInningsSummary;
+  score?: MatchDetailDto;
 }
 
 export interface WsLeaderboardEvent {
@@ -47,6 +81,18 @@ export interface WsChatEvent {
   message: Record<string, unknown>;
 }
 
+export interface WsCommentaryEvent {
+  type: "commentary";
+  matchId: string;
+  commentary: Record<string, unknown>;
+}
+
+export interface WsSummaryEvent {
+  type: "summary";
+  matchId: string;
+  summary: Record<string, unknown>;
+}
+
 export interface WsErrorEvent {
   type: "error";
   code: string;
@@ -58,6 +104,8 @@ export type WsServerEvent =
   | WsBallEvent
   | WsLeaderboardEvent
   | WsChatEvent
+  | WsCommentaryEvent
+  | WsSummaryEvent
   | WsErrorEvent;
 
 export function parseAndValidateMatchQuery(
@@ -129,8 +177,21 @@ export function createBallEvent(
     type: "ball",
     seq: input.seq,
     matchId: input.matchId,
+    inningsNumber: input.inningsNumber,
+    overNumber: input.overNumber,
+    ballNumber: input.ballNumber,
+    batter: input.batter,
+    nonStriker: input.nonStriker,
+    bowler: input.bowler,
+    runs: input.runs,
+    extraRuns: input.extraRuns,
+    wickets: input.wickets,
+    deliveryType: input.deliveryType,
+    isLegal: input.isLegal,
+    wicketPlayer: input.wicketPlayer,
+    dismissalType: input.dismissalType,
     timestamp: input.timestamp,
-    ...(input.commentary !== undefined ? { commentary: input.commentary } : {}),
+    ...(input.innings !== undefined ? { innings: input.innings } : {}),
     ...(input.score !== undefined ? { score: input.score } : {}),
   };
 }

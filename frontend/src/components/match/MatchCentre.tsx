@@ -12,12 +12,16 @@ import {
   matchService,
   predictionService,
 } from "@/services";
+import { getSocket } from "@/lib/socket";
 import { useAuthStore, useMatchStore, useUIStore } from "@/store";
 import type { ApiError, Prediction } from "@/types";
-import { cn, formatMatchDateTime } from "@/utils";
+import { ballToCommentaryEntry, cn, formatMatchDateTime } from "@/utils";
 import { AskMatchPanel } from "@/components/ask-match";
 import { FanChatPanel } from "@/components/chat";
-import { CommentaryPanel } from "@/components/commentary";
+import {
+  CommentaryPanel,
+  InningsSummaryPanel,
+} from "@/components/commentary";
 import {
   Badge,
   Card,
@@ -40,10 +44,28 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
   const user = useAuthStore((state) => state.user);
   const activeMatch = useMatchStore((state) => state.activeMatch);
   const commentary = useMatchStore((state) => state.commentary);
+  const commentaryAiAvailable = useMatchStore(
+    (state) => state.commentaryAiAvailable
+  );
+  const commentaryAiMessage = useMatchStore(
+    (state) => state.commentaryAiMessage
+  );
+  const inningsSummaries = useMatchStore((state) => state.inningsSummaries);
+  const summariesAiAvailable = useMatchStore(
+    (state) => state.summariesAiAvailable
+  );
+  const summariesMessage = useMatchStore((state) => state.summariesMessage);
   const leaderboard = useMatchStore((state) => state.leaderboard);
   const chatMessages = useMatchStore((state) => state.chatMessages);
   const setActiveMatch = useMatchStore((state) => state.setActiveMatch);
-  const setCommentary = useMatchStore((state) => state.setCommentary);
+  const mergeCommentary = useMatchStore((state) => state.mergeCommentary);
+  const applyAiCommentary = useMatchStore((state) => state.applyAiCommentary);
+  const setCommentaryAiStatus = useMatchStore(
+    (state) => state.setCommentaryAiStatus
+  );
+  const setInningsSummaries = useMatchStore(
+    (state) => state.setInningsSummaries
+  );
   const setLeaderboard = useMatchStore((state) => state.setLeaderboard);
   const setChatMessages = useMatchStore((state) => state.setChatMessages);
   const resetActiveMatch = useMatchStore((state) => state.resetActiveMatch);
@@ -55,8 +77,11 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
   const [matchError, setMatchError] = useState<string | null>(null);
   const [commentaryLoading, setCommentaryLoading] = useState(true);
   const [commentaryError, setCommentaryError] = useState<string | null>(null);
+  const [summariesLoading, setSummariesLoading] = useState(true);
+  const [summariesError, setSummariesError] = useState<string | null>(null);
   const [leaderboardLoading, setLeaderboardLoading] = useState(true);
   const [leaderboardError, setLeaderboardError] = useState<string | null>(null);
+  const [predictionsLoading, setPredictionsLoading] = useState(false);
   const [predictions, setPredictions] = useState<Prediction[]>([]);
 
   const fetchMatchData = useCallback(async () => {
@@ -77,15 +102,20 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
     setCommentaryLoading(true);
     setCommentaryError(null);
     try {
-      const result = await commentaryService.getCommentary(matchId);
-      setCommentary(result.items);
+      const balls = await matchService.getBallsSince(matchId, 0);
+      const socket = getSocket();
+      for (const ball of balls) {
+        socket.updateSince(ball.seq);
+      }
+      mergeCommentary(balls.map(ballToCommentaryEntry));
+      setCommentaryError(null);
     } catch (err) {
       const apiError = err as ApiError;
-      setCommentaryError(apiError.message || "Unable to load commentary.");
+      setCommentaryError(apiError.message || "Unable to load deliveries.");
     } finally {
       setCommentaryLoading(false);
     }
-  }, [matchId, setCommentary]);
+  }, [matchId, mergeCommentary]);
 
   const fetchLeaderboard = useCallback(async () => {
     setLeaderboardLoading(true);
@@ -100,6 +130,24 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
       setLeaderboardLoading(false);
     }
   }, [matchId, setLeaderboard]);
+
+  const fetchSummaries = useCallback(async () => {
+    setSummariesLoading(true);
+    setSummariesError(null);
+    try {
+      const payload = await commentaryService.getSummaries(matchId);
+      setInningsSummaries(
+        payload.summaries,
+        payload.aiAvailable,
+        payload.message ?? null
+      );
+    } catch (err) {
+      const apiError = err as ApiError;
+      setSummariesError(apiError.message || "Unable to load innings summaries.");
+    } finally {
+      setSummariesLoading(false);
+    }
+  }, [matchId, setInningsSummaries]);
 
   useEffect(() => {
     let active = true;
@@ -118,17 +166,21 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
         setIsMatchLoading(false);
       });
 
-    commentaryService
-      .getCommentary(matchId)
-      .then((result) => {
+    matchService
+      .getBallsSince(matchId, 0)
+      .then((balls) => {
         if (!active) return;
-        setCommentary(result.items);
+        const socket = getSocket();
+        for (const ball of balls) {
+          socket.updateSince(ball.seq);
+        }
+        mergeCommentary(balls.map(ballToCommentaryEntry));
         setCommentaryError(null);
         setCommentaryLoading(false);
       })
       .catch((err: ApiError) => {
         if (!active) return;
-        setCommentaryError(err.message || "Unable to load commentary.");
+        setCommentaryError(err.message || "Unable to load deliveries.");
         setCommentaryLoading(false);
       });
 
@@ -153,7 +205,42 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
         setChatMessages(messages);
       })
       .catch(() => {
-        // Chat panel shows empty state gracefully if backend is unavailable
+        if (!active) return;
+        setChatMessages([]);
+      });
+
+    // Non-blocking AI commentary history & availability fetch.
+    commentaryService
+      .getCommentary(matchId, 50)
+      .then((payload) => {
+        if (!active) return;
+        setCommentaryAiStatus(payload.aiAvailable, payload.message ?? null);
+        for (const item of payload.commentary) {
+          applyAiCommentary(item);
+        }
+      })
+      .catch(() => {
+        if (!active) return;
+        setCommentaryAiStatus(false, "Unable to reach AI commentary service.");
+      });
+
+    // Non-blocking AI innings summaries fetch.
+    commentaryService
+      .getSummaries(matchId)
+      .then((payload) => {
+        if (!active) return;
+        setInningsSummaries(
+          payload.summaries,
+          payload.aiAvailable,
+          payload.message ?? null
+        );
+        setSummariesError(null);
+        setSummariesLoading(false);
+      })
+      .catch((err: ApiError) => {
+        if (!active) return;
+        setSummariesError(err.message || "Unable to load innings summaries.");
+        setSummariesLoading(false);
       });
 
     return () => {
@@ -163,27 +250,39 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
   }, [
     matchId,
     setActiveMatch,
-    setCommentary,
+    mergeCommentary,
+    applyAiCommentary,
+    setCommentaryAiStatus,
+    setInningsSummaries,
     setLeaderboard,
     setChatMessages,
     resetActiveMatch,
   ]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || user.role !== "fan") {
+      return;
+    }
     let active = true;
     predictionService
       .getMyPredictions(matchId)
       .then((items) => {
-        if (active) setPredictions(items);
+        if (active) {
+          setPredictions(items);
+          setPredictionsLoading(false);
+        }
       })
       .catch(() => {
-        // Keep existing empty list until API is ready
+        if (active) {
+          setPredictionsLoading(false);
+        }
       });
     return () => {
       active = false;
     };
   }, [matchId, user]);
+
+  const visiblePredictions = user?.role === "fan" ? predictions : [];
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 py-8 sm:px-6 lg:px-8">
@@ -292,15 +391,29 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
             entries={commentary}
             isLoading={commentaryLoading}
             error={commentaryError}
+            aiAvailable={commentaryAiAvailable}
+            aiMessage={commentaryAiMessage}
             onRetry={fetchCommentary}
+          />
+        )}
+
+        {activeTab === "summary" && (
+          <InningsSummaryPanel
+            summaries={inningsSummaries}
+            isLoading={summariesLoading}
+            error={summariesError}
+            aiAvailable={summariesAiAvailable}
+            message={summariesMessage}
+            onRetry={fetchSummaries}
           />
         )}
 
         {activeTab === "predictions" && (
           <PredictionsPanel
             matchId={matchId}
-            currentOver={activeMatch?.predictionOpenOver}
-            predictions={predictions}
+            match={activeMatch}
+            predictions={visiblePredictions}
+            isLoading={predictionsLoading}
             onSubmitted={(saved) =>
               setPredictions((prev) => [
                 saved,

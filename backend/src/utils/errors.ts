@@ -63,3 +63,10 @@ export function createTooManyRequestsError(
 ): AppError {
   return new AppError(429, message, { code: "RATE_LIMITED" });
 }
+
+export function createUnprocessableError(
+  message = "Request could not be processed",
+  code = "UNPROCESSABLE_ENTITY"
+): AppError {
+  return new AppError(422, message, { code });
+}

@@ -1,24 +1,45 @@
 import { API_ENDPOINTS } from "@/constants";
 import { apiClient } from "@/lib/api";
-import type { ApiResponse, MatchDetail, MatchStatus, MatchSummary } from "@/types";
+import type { BallRecord, MatchDetail, MatchStatus, MatchSummary } from "@/types";
 
 export interface MatchListFilters {
   status?: MatchStatus;
 }
 
+interface MatchesListResponse {
+  matches: MatchSummary[];
+}
+
+interface MatchDetailResponse {
+  match: MatchDetail;
+}
+
+interface BallsResponse {
+  balls: BallRecord[];
+}
+
 export const matchService = {
   async getMatches(filters?: MatchListFilters): Promise<MatchSummary[]> {
-    const { data } = await apiClient.get<ApiResponse<MatchSummary[]>>(
+    const { data } = await apiClient.get<MatchesListResponse>(
       API_ENDPOINTS.MATCHES.LIST,
       { params: filters }
     );
-    return data.data;
+    return data.matches;
   },
 
   async getMatchById(matchId: string): Promise<MatchDetail> {
-    const { data } = await apiClient.get<ApiResponse<MatchDetail>>(
+    const { data } = await apiClient.get<MatchDetailResponse>(
       API_ENDPOINTS.MATCHES.DETAIL(matchId)
     );
-    return data.data;
+    return data.match;
+  },
+
+  async getBallsSince(matchId: string, since = 0): Promise<BallRecord[]> {
+    const safeSince = Number.isSafeInteger(since) && since >= 0 ? since : 0;
+    const { data } = await apiClient.get<BallsResponse>(
+      API_ENDPOINTS.MATCHES.BALLS(matchId),
+      { params: { since: safeSince } }
+    );
+    return data.balls;
   },
 };

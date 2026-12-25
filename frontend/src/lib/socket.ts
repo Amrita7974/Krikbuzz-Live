@@ -73,6 +73,16 @@ export function parseWsMessage(raw: string): WsServerEvent | null {
         typeof parsed.seq !== "number" ||
         !Number.isSafeInteger(parsed.seq) ||
         parsed.seq < 0 ||
+        typeof parsed.inningsNumber !== "number" ||
+        typeof parsed.overNumber !== "number" ||
+        typeof parsed.ballNumber !== "number" ||
+        typeof parsed.batter !== "string" ||
+        typeof parsed.bowler !== "string" ||
+        typeof parsed.runs !== "number" ||
+        typeof parsed.extraRuns !== "number" ||
+        typeof parsed.wickets !== "number" ||
+        typeof parsed.deliveryType !== "string" ||
+        typeof parsed.isLegal !== "boolean" ||
         typeof parsed.timestamp !== "string"
       ) {
         return null;
@@ -92,6 +102,29 @@ export function parseWsMessage(raw: string): WsServerEvent | null {
 
     case WS_EVENT_TYPES.CHAT: {
       if (typeof parsed.matchId !== "string" || !isRecord(parsed.message)) {
+        return null;
+      }
+      return parsed as unknown as WsServerEvent;
+    }
+
+    case WS_EVENT_TYPES.COMMENTARY: {
+      if (
+        typeof parsed.matchId !== "string" ||
+        !isRecord(parsed.commentary) ||
+        typeof parsed.commentary.seq !== "number" ||
+        typeof parsed.commentary.text !== "string"
+      ) {
+        return null;
+      }
+      return parsed as unknown as WsServerEvent;
+    }
+
+    case WS_EVENT_TYPES.SUMMARY: {
+      if (
+        typeof parsed.matchId !== "string" ||
+        !isRecord(parsed.summary) ||
+        typeof parsed.summary.inningsId !== "string"
+      ) {
         return null;
       }
       return parsed as unknown as WsServerEvent;
@@ -161,6 +194,12 @@ export class MatchWebSocketClient {
 
   getLastSeq(): number {
     return this.seqTracker.getLastSeq();
+  }
+
+  updateSince(seq: number): void {
+    if (Number.isSafeInteger(seq) && seq > this.seqTracker.getLastSeq()) {
+      this.seqTracker.reset(seq);
+    }
   }
 
   getMatchId(): string | null {

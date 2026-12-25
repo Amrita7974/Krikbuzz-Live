@@ -111,4 +111,25 @@ describe("Environment validation (parseEnv)", () => {
     assert.equal(parsed.DB_POOL_IDLE_TIMEOUT_MS, 15000);
     assert.equal(parsed.DB_POOL_CONNECTION_TIMEOUT_MS, 5000);
   });
+
+  it("validates REDIS_URL and rejects placeholders or non-redis schemes", async () => {
+    const { parseEnv } = await import("../src/config/env");
+
+    const ok = parseEnv({
+      ...BASE_ENV,
+      REDIS_URL: "rediss://default:secret@example.upstash.io:6379",
+      SIMULATOR_LEASE_TTL_MS: "12000",
+    });
+    assert.equal(ok.SIMULATOR_LEASE_TTL_MS, 12000);
+    assert.ok(ok.INSTANCE_ID && ok.INSTANCE_ID.length > 0);
+
+    assert.throws(
+      () => parseEnv({ ...BASE_ENV, REDIS_URL: "http://localhost:6379" }),
+      /REDIS_URL/
+    );
+    assert.throws(
+      () => parseEnv({ ...BASE_ENV, REDIS_URL: "redis://YOUR_HOST:6379" }),
+      /REDIS_URL/
+    );
+  });
 });

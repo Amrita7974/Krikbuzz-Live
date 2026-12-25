@@ -1,9 +1,11 @@
+import crypto from "node:crypto";
 import dotenv from "dotenv";
 import { z } from "zod";
 
 dotenv.config();
 
 const POSTGRES_PROTOCOLS = new Set(["postgresql:", "postgres:"]);
+const REDIS_PROTOCOLS = new Set(["redis:", "rediss:"]);
 const HTTP_PROTOCOLS = new Set(["http:", "https:"]);
 const JWT_EXPIRES_IN_PATTERN = /^\d+[smhdw]?$/;
 
@@ -12,6 +14,16 @@ function isValidPostgresUrl(value: string): boolean {
   try {
     const parsed = new URL(value);
     return POSTGRES_PROTOCOLS.has(parsed.protocol) && parsed.hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+function isValidRedisUrl(value: string): boolean {
+  if (value.includes("YOUR_")) return false;
+  try {
+    const parsed = new URL(value);
+    return REDIS_PROTOCOLS.has(parsed.protocol) && parsed.hostname.length > 0;
   } catch {
     return false;
   }
@@ -44,6 +56,25 @@ export const envSchema = z
       .refine((value) => !value || isValidPostgresUrl(value), {
         message: "DIRECT_DATABASE_URL must be a valid PostgreSQL connection URL",
       }),
+    REDIS_URL: z
+      .string()
+      .optional()
+      .refine((value) => !value || isValidRedisUrl(value), {
+        message: "REDIS_URL must be a valid redis:// or rediss:// connection URL",
+      }),
+    INSTANCE_ID: z
+      .string()
+      .trim()
+      .min(1)
+      .max(64)
+      .optional()
+      .transform((value) => value || crypto.randomUUID()),
+    SIMULATOR_LEASE_TTL_MS: z.coerce
+      .number()
+      .int()
+      .min(3000)
+      .max(120000)
+      .default(15000),
     JWT_SECRET: z
       .string()
       .min(16, "JWT_SECRET must be at least 16 characters long")
@@ -64,6 +95,12 @@ export const envSchema = z
         message: "FRONTEND_URL must be a valid http(s) URL",
       }),
     GEMINI_API_KEY: z.string().optional(),
+    GEMINI_MODEL: z
+      .string()
+      .trim()
+      .min(1)
+      .max(80)
+      .default("gemini-2.5-flash"),
     DB_POOL_MAX: z.coerce.number().int().min(1).max(50).optional(),
     DB_POOL_IDLE_TIMEOUT_MS: z.coerce
       .number()

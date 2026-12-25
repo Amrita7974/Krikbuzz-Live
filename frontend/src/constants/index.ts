@@ -18,7 +18,9 @@ export const API_ENDPOINTS = {
   MATCHES: {
     LIST: "/matches",
     DETAIL: (id: string) => `/matches/${encodeURIComponent(id)}`,
+    BALLS: (id: string) => `/matches/${encodeURIComponent(id)}/balls`,
     COMMENTARY: (id: string) => `/matches/${encodeURIComponent(id)}/commentary`,
+    SUMMARIES: (id: string) => `/matches/${encodeURIComponent(id)}/summaries`,
     PREDICTIONS: (id: string) => `/matches/${encodeURIComponent(id)}/predictions`,
     LEADERBOARD: (id: string) => `/matches/${encodeURIComponent(id)}/leaderboard`,
     CHAT: (id: string) => `/matches/${encodeURIComponent(id)}/chat`,
@@ -29,6 +31,8 @@ export const API_ENDPOINTS = {
 export const WS_EVENT_TYPES = {
   CONNECTION_ACK: "connection:ack",
   BALL: "ball",
+  COMMENTARY: "commentary",
+  SUMMARY: "summary",
   LEADERBOARD: "leaderboard",
   CHAT: "chat",
   ERROR: "error",
@@ -53,6 +57,7 @@ export const STORAGE_KEYS = {
 export const MATCH_TABS = [
   { id: "scoreboard", label: "Scoreboard" },
   { id: "commentary", label: "Commentary" },
+  { id: "summary", label: "Summary" },
   { id: "predictions", label: "Predictions" },
   { id: "leaderboard", label: "Leaderboard" },
   { id: "chat", label: "Fan Chat" },

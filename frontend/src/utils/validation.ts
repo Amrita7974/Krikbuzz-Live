@@ -31,24 +31,32 @@ export const signupSchema = z
 
 export type SignupFormValues = z.infer<typeof signupSchema>;
 
+export const PREDICTION_BUCKETS = ["0-5", "6-10", "11+"] as const;
+
 export const predictionSchema = z.object({
-  inningsNumber: z.number().int().min(1).max(4),
-  overNumber: z.number().int().min(1).max(100),
-  predictedRuns: z
-    .number({ error: "Enter a numeric run prediction." })
-    .int("Runs must be a whole number.")
-    .min(0, "Runs cannot be negative.")
-    .max(36, "Maximum runs in a standard over is 36."),
+  innings: z
+    .number({ error: "Enter a valid innings number." })
+    .int("Innings must be a whole number.")
+    .min(1, "Innings must be at least 1.")
+    .max(100, "Innings is out of range."),
+  over: z
+    .number({ error: "Enter a valid over number." })
+    .int("Over must be a whole number.")
+    .min(1, "Over must be at least 1.")
+    .max(100, "Over is out of range."),
+  bucket: z.enum(PREDICTION_BUCKETS, {
+    error: "Select a run bucket: 0-5, 6-10, or 11+.",
+  }),
 });
 
 export type PredictionFormValues = z.infer<typeof predictionSchema>;
 
 export const chatMessageSchema = z.object({
-  content: z
+  text: z
     .string()
     .trim()
     .min(1, "Type a message before sending.")
-    .max(300, "Messages must be 300 characters or fewer."),
+    .max(500, "Messages must be 500 characters or fewer."),
 });
 
 export type ChatMessageFormValues = z.infer<typeof chatMessageSchema>;

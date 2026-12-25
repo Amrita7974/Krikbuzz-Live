@@ -139,7 +139,7 @@ export function ScoreboardPanel({ match }: ScoreboardPanelProps) {
                   {match.batting.map((batter) => (
                     <tr key={batter.playerId} className="hover:bg-surface-elevated/40">
                       <td className="px-5 py-3">
-                        <p className="font-medium text-text-primary">
+                        <p className="whitespace-nowrap font-medium text-text-primary">
                           {batter.name}
                           {batter.isOnStrike ? " *" : ""}
                         </p>
@@ -263,7 +263,12 @@ export function ScoreboardPanel({ match }: ScoreboardPanelProps) {
                       fontSize: "12px",
                     }}
                   />
-                  <Bar dataKey="runs" fill="#22c55e" radius={[4, 4, 0, 0]} />
+                  <Bar
+                    dataKey="runs"
+                    fill="#22c55e"
+                    radius={[4, 4, 0, 0]}
+                    isAnimationActive={false}
+                  />
                 </BarChart>
               </ResponsiveContainer>
             </div>

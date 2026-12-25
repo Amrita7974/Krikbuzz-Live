@@ -1,9 +1,10 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { MessageCircle, Send } from "lucide-react";
+import { MessageCircle, Send, ShieldAlert } from "lucide-react";
 import toast from "react-hot-toast";
 import { ROUTES } from "@/constants";
 import { chatService } from "@/services";
@@ -28,6 +29,7 @@ interface FanChatPanelProps {
 export function FanChatPanel({ matchId, messages }: FanChatPanelProps) {
   const user = useAuthStore((state) => state.user);
   const appendChatMessage = useMatchStore((state) => state.appendChatMessage);
+  const [composerError, setComposerError] = useState<string | null>(null);
 
   const {
     register,
@@ -36,17 +38,25 @@ export function FanChatPanel({ matchId, messages }: FanChatPanelProps) {
     formState: { errors, isSubmitting },
   } = useForm<ChatMessageFormValues>({
     resolver: zodResolver(chatMessageSchema),
-    defaultValues: { content: "" },
+    defaultValues: { text: "" },
   });
 
   const onSubmit = async (values: ChatMessageFormValues) => {
+    setComposerError(null);
     try {
-      const sent = await chatService.postMessage(matchId, values.content);
+      const sent = await chatService.postMessage(matchId, values.text);
       appendChatMessage(sent);
       reset();
     } catch (error) {
       const apiError = error as ApiError;
-      toast.error(apiError.message || "Unable to send message.");
+      const message =
+        apiError.status === 429
+          ? apiError.message || "Slow down — max 5 messages per 10 seconds."
+          : apiError.status === 422
+            ? apiError.message || "Message rejected by moderation."
+            : apiError.message || "Unable to send message.";
+      setComposerError(message);
+      toast.error(message);
     }
   };
 
@@ -90,7 +100,7 @@ export function FanChatPanel({ matchId, messages }: FanChatPanelProps) {
                     </span>
                   </div>
                   <p className="mt-1 text-sm text-text-secondary break-words">
-                    {msg.content}
+                    {msg.text}
                   </p>
                 </li>
               ))}
@@ -98,39 +108,10 @@ export function FanChatPanel({ matchId, messages }: FanChatPanelProps) {
           )}
         </div>
 
-        {user ? (
-          <form
-            onSubmit={handleSubmit(onSubmit)}
-            noValidate
-            className="flex flex-col gap-2 sm:flex-row sm:items-start"
-          >
-            <div className="flex-1">
-              <label htmlFor="fan-chat-input" className="sr-only">
-                Chat message
-              </label>
-              <input
-                id="fan-chat-input"
-                type="text"
-                placeholder="Share your take on the match..."
-                aria-invalid={Boolean(errors.content) || undefined}
-                className="h-10 w-full rounded-lg border border-border bg-canvas px-3 text-sm text-text-primary placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:border-accent"
-                {...register("content")}
-              />
-              {errors.content && (
-                <p role="alert" className="mt-1 text-xs text-red-400">
-                  {errors.content.message}
-                </p>
-              )}
-            </div>
-            <Button type="submit" isLoading={isSubmitting}>
-              <Send className="h-4 w-4" aria-hidden="true" />
-              Send
-            </Button>
-          </form>
-        ) : (
+        {!user ? (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-surface-elevated/60 px-4 py-3 text-sm">
             <span className="text-text-secondary">
-              Sign in to join the live match conversation.
+              Sign in with a fan account to join the live match conversation.
             </span>
             <Link
               href={ROUTES.LOGIN}
@@ -139,6 +120,48 @@ export function FanChatPanel({ matchId, messages }: FanChatPanelProps) {
               Log in
             </Link>
           </div>
+        ) : user.role !== "fan" ? (
+          <div className="flex items-center gap-2 rounded-lg border border-border bg-surface-elevated/60 px-4 py-3 text-sm text-text-secondary">
+            <ShieldAlert className="h-4 w-4 text-accent shrink-0" aria-hidden="true" />
+            <span>Fan chat posting is restricted to fan accounts.</span>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit(onSubmit)} noValidate className="space-y-2">
+            {composerError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-live/35 bg-live/10 px-3 py-2 text-xs text-red-300"
+              >
+                {composerError}
+              </div>
+            )}
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-start">
+              <div className="flex-1">
+                <label htmlFor="fan-chat-input" className="sr-only">
+                  Chat message
+                </label>
+                <input
+                  id="fan-chat-input"
+                  type="text"
+                  maxLength={500}
+                  disabled={isSubmitting}
+                  placeholder="Share your take on the match... (max 5 msgs / 10s)"
+                  aria-invalid={Boolean(errors.text) || undefined}
+                  className="h-10 w-full rounded-lg border border-border bg-canvas px-3 text-sm text-text-primary placeholder:text-text-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:border-accent disabled:opacity-50"
+                  {...register("text")}
+                />
+                {errors.text && (
+                  <p role="alert" className="mt-1 text-xs text-red-400">
+                    {errors.text.message}
+                  </p>
+                )}
+              </div>
+              <Button type="submit" isLoading={isSubmitting}>
+                <Send className="h-4 w-4" aria-hidden="true" />
+                Send
+              </Button>
+            </div>
+          </form>
         )}
       </CardContent>
     </Card>

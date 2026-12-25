@@ -56,6 +56,46 @@ export function createAuthenticateMiddleware(secret: string = env.JWT_SECRET) {
 
 export const authenticate = createAuthenticateMiddleware();
 
+export function createOptionalAuthenticateMiddleware(
+  secret: string = env.JWT_SECRET
+) {
+  return (req: Request, _res: Response, next: NextFunction): void => {
+    const token = extractBearerToken(req);
+    if (!token) {
+      next();
+      return;
+    }
+
+    try {
+      const decoded = jwt.verify(token, secret, {
+        algorithms: ["HS256"],
+      }) as JwtTokenPayload;
+
+      if (
+        decoded &&
+        typeof decoded === "object" &&
+        typeof decoded.sub === "string" &&
+        decoded.sub.trim().length > 0 &&
+        typeof decoded.email === "string" &&
+        decoded.email.trim().length > 0 &&
+        isApiRole(decoded.role)
+      ) {
+        req.user = {
+          id: decoded.sub,
+          email: decoded.email,
+          role: decoded.role,
+        };
+      }
+    } catch {
+      // Ignore invalid optional token; route treats request as unauthenticated.
+    }
+
+    next();
+  };
+}
+
+export const optionalAuthenticate = createOptionalAuthenticateMiddleware();
+
 export function requireRole(...allowedRoles: UserRole[]) {
   return (req: Request, _res: Response, next: NextFunction): void => {
     if (!req.user) {

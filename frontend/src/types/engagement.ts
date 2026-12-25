@@ -1,20 +1,23 @@
+export type PredictionBucket = "0-5" | "6-10" | "11+";
+
 export interface Prediction {
   id: string;
   matchId: string;
   userId: string;
-  inningsNumber: number;
-  overNumber: number;
-  predictedRuns: number;
-  actualRuns?: number;
-  pointsAwarded?: number;
-  status: "pending" | "scored" | "locked";
+  innings: number;
+  over: number;
+  bucket: PredictionBucket;
+  points: number | null;
+  status: "open" | "locked" | "scored";
+  lockedAt: string | null;
+  scoredAt: string | null;
   createdAt: string;
 }
 
 export interface SubmitPredictionPayload {
-  inningsNumber: number;
-  overNumber: number;
-  predictedRuns: number;
+  innings: number;
+  over: number;
+  bucket: PredictionBucket;
 }
 
 export interface LeaderboardEntry {
@@ -24,6 +27,7 @@ export interface LeaderboardEntry {
   totalPoints: number;
   predictionsCount: number;
   exactHits: number;
+  adjacentHits: number;
   accuracyPercent: number;
 }
 
@@ -33,7 +37,7 @@ export interface ChatMessage {
   userId: string;
   userName: string;
   userRole: "fan" | "admin";
-  content: string;
+  text: string;
   createdAt: string;
 }
 
@@ -43,10 +47,16 @@ export interface AskMatchMessage {
   content: string;
   createdAt: string;
   sources?: string[];
+  answerable?: boolean;
+  isError?: boolean;
 }
 
 export interface AskMatchResponse {
   answer: string;
+  answerable?: boolean;
   sources?: string[];
+  grounded?: boolean;
+  aiAvailable?: boolean;
+  model?: string;
   generatedAt: string;
 }

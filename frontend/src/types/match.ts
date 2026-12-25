@@ -2,6 +2,14 @@ export type MatchStatus = "live" | "upcoming" | "completed" | "abandoned";
 
 export type MatchFormat = "T20" | "ODI" | "TEST" | "T10";
 
+export type BallDeliveryType =
+  | "NORMAL"
+  | "WIDE"
+  | "NO_BALL"
+  | "BYE"
+  | "LEG_BYE"
+  | "PENALTY";
+
 export interface Team {
   id: string;
   name: string;
@@ -21,13 +29,18 @@ export interface OverRunPoint {
 export interface InningsScore {
   inningsNumber: number;
   battingTeamId: string;
+  battingTeam?: string;
+  bowlingTeam?: string;
   runs: number;
   wickets: number;
   overs: number;
   balls: number;
+  legalBalls?: number;
+  extras?: number;
   runRate: number;
   requiredRunRate?: number;
   target?: number;
+  status?: "NOT_STARTED" | "IN_PROGRESS" | "COMPLETED";
   oversTimeline?: OverRunPoint[];
 }
 
@@ -67,6 +80,7 @@ export interface MatchSummary {
   homeTeam: Team;
   awayTeam: Team;
   innings: InningsScore[];
+  latestSeq?: number;
   updatedAt: string;
 }
 
@@ -76,4 +90,23 @@ export interface MatchDetail extends MatchSummary {
   bowling: BowlerStats[];
   currentOverBalls: string[];
   predictionOpenOver?: number;
+}
+
+export interface BallRecord {
+  seq: number;
+  matchId: string;
+  inningsNumber: number;
+  overNumber: number;
+  ballNumber: number;
+  batter: string;
+  nonStriker: string | null;
+  bowler: string;
+  runs: number;
+  extraRuns: number;
+  wickets: number;
+  wicketPlayer: string | null;
+  dismissalType: string | null;
+  deliveryType: BallDeliveryType;
+  isLegal: boolean;
+  timestamp: string;
 }

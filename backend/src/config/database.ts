@@ -68,7 +68,10 @@ export async function checkDatabaseConnection(): Promise<void> {
   try {
     await prisma.$queryRaw`SELECT 1`;
   } catch (error) {
-    throw new Error(`Database connectivity check failed: ${formatSafeDatabaseError(error)}`);
+    throw new Error(
+      `Database connectivity check failed: ${formatSafeDatabaseError(error)}`,
+      { cause: error }
+    );
   }
 }
 
