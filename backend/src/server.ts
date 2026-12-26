@@ -20,13 +20,25 @@ import {
   RedisChatRateLimiterStore,
   setChatRateLimiterStore,
 } from "./middlewares/chat-rate-limit.middleware";
+import {
+  createRedisLoginRateLimiterStore,
+  createRedisSignupRateLimiterStore,
+  setLoginRateLimiterStore,
+  setSignupRateLimiterStore,
+} from "./middlewares/rate-limit.middleware";
 import { prismaAiRepository } from "./repositories/ai.repository";
 import { prismaEngagementRepository } from "./repositories/engagement.repository";
-import { prismaMatchRepository } from "./repositories/match.repository";
+import {
+  MAX_BALLS_REPLAY_LIMIT,
+  prismaMatchRepository,
+} from "./repositories/match.repository";
 import { createAiIntelligenceService } from "./services/ai-intelligence.service";
 import { createEngagementService } from "./services/engagement.service";
 import { createMatchService } from "./services/match.service";
-import { DEFAULT_SIMULATOR_INTERVAL_MS } from "./simulator/ball.simulator";
+import {
+  createSimulatorMetricsLogger,
+  DEFAULT_SIMULATOR_INTERVAL_MS,
+} from "./simulator/ball.simulator";
 import {
   LocalOnlyLease,
   RedisDistributedLease,
@@ -56,7 +68,7 @@ async function initializeRealtimeTransport(): Promise<void> {
       );
     }
     console.warn(
-      "[REALTIME] REDIS_URL not configured — running SINGLE-INSTANCE in-memory pub/sub, local lease, and in-memory chat rate limiter fallback (development only; not safe for multi-instance deployments)."
+      "[REALTIME] REDIS_URL not configured — running SINGLE-INSTANCE in-memory pub/sub, local lease, and in-memory auth/chat/ask rate limiter fallback (development only; not safe for multi-instance deployments)."
     );
     defaultSimulatorManager.setLeaseFactory(
       (matchId) => new LocalOnlyLease(matchId, env.SIMULATOR_LEASE_TTL_MS)
@@ -82,8 +94,10 @@ async function initializeRealtimeTransport(): Promise<void> {
     );
     setChatRateLimiterStore(new RedisChatRateLimiterStore(leaseClient));
     setAskRateLimiterStore(createRedisAskRateLimiterStore(leaseClient));
+    setSignupRateLimiterStore(createRedisSignupRateLimiterStore(leaseClient));
+    setLoginRateLimiterStore(createRedisLoginRateLimiterStore(leaseClient));
     console.log(
-      `[REALTIME] Redis Pub/Sub, distributed simulator lease, and Redis rate limiters active (instance=${env.INSTANCE_ID})`
+      `[REALTIME] Redis Pub/Sub, distributed simulator lease, and Redis auth/chat/ask rate limiters active (instance=${env.INSTANCE_ID})`
     );
   } catch (error) {
     if (env.NODE_ENV === "production") {
@@ -125,6 +139,7 @@ async function main(): Promise<void> {
   });
   // Ensure admin POST /api/matches/:id/simulate and the simulator share the active event bus.
   configureDefaultMatchRuntime(matchService);
+  defaultSimulatorManager.setOnTickMetrics(createSimulatorMetricsLogger());
 
   const engagementService = createEngagementService({
     engagementRepository: prismaEngagementRepository,
@@ -147,6 +162,7 @@ async function main(): Promise<void> {
   const server = http.createServer(app);
   attachWebSocketServer(server, {
     eventBus: activeEventBus,
+    replayBatchSize: MAX_BALLS_REPLAY_LIMIT,
     fetchMissedBalls: (matchId, since) =>
       matchService.getBallEventsSince(matchId, since),
   });

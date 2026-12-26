@@ -10,6 +10,8 @@ import type {
   MatchSummary,
 } from "@/types";
 
+export const MAX_COMMENTARY_ENTRIES = 300;
+
 function extractBallSeq(entry: CommentaryEntry): number | null {
   const match = /^ball-.+-(\d+)$/.exec(entry.id);
   if (!match) return null;
@@ -19,8 +21,11 @@ function extractBallSeq(entry: CommentaryEntry): number | null {
 
 function mergeAndSortCommentary(
   existing: CommentaryEntry[],
-  incoming: CommentaryEntry[]
+  incoming: CommentaryEntry[],
+  maxEntries: number = MAX_COMMENTARY_ENTRIES
 ): CommentaryEntry[] {
+  if (incoming.length === 0) return existing;
+
   const byId = new Map<string, CommentaryEntry>();
   for (const item of existing) {
     byId.set(item.id, item);
@@ -40,16 +45,66 @@ function mergeAndSortCommentary(
     }
   }
 
-  return [...byId.values()].sort((a, b) => {
-    const seqA = extractBallSeq(a);
-    const seqB = extractBallSeq(b);
-    if (seqA !== null && seqB !== null) {
-      return seqB - seqA;
+  // Precompute numeric seq once per entry so sorting avoids repeated regex parsing.
+  const keyed = Array.from(byId.values(), (entry) => ({
+    entry,
+    seq: extractBallSeq(entry),
+  }));
+
+  keyed.sort((a, b) => {
+    if (a.seq !== null && b.seq !== null) {
+      return b.seq - a.seq;
     }
-    if (b.inningsNumber !== a.inningsNumber) return b.inningsNumber - a.inningsNumber;
-    if (b.over !== a.over) return b.over - a.over;
-    return b.ball - a.ball;
+    if (b.entry.inningsNumber !== a.entry.inningsNumber) {
+      return b.entry.inningsNumber - a.entry.inningsNumber;
+    }
+    if (b.entry.over !== a.entry.over) {
+      return b.entry.over - a.entry.over;
+    }
+    return b.entry.ball - a.entry.ball;
   });
+
+  return keyed.slice(0, maxEntries).map((item) => item.entry);
+}
+
+function aiCommentaryItemToEntry(item: AiCommentaryItem): CommentaryEntry {
+  const overIndex = Math.max(0, item.overNumber - 1);
+  const outcome =
+    item.wickets > 0
+      ? "wicket"
+      : item.deliveryType === "WIDE"
+        ? "wide"
+        : item.deliveryType === "NO_BALL"
+          ? "noball"
+          : item.deliveryType === "BYE"
+            ? "bye"
+            : item.deliveryType === "LEG_BYE"
+              ? "legbye"
+              : item.runs === 0
+                ? "dot"
+                : item.runs === 4
+                  ? "four"
+                  : item.runs === 6
+                    ? "six"
+                    : "run";
+  return {
+    id: `ball-${item.matchId}-${item.seq}`,
+    matchId: item.matchId,
+    deliveryId: item.deliveryId,
+    inningsNumber: item.inningsNumber,
+    over: item.overNumber,
+    ball: item.ballNumber,
+    ballLabel: `${overIndex}.${item.ballNumber}`,
+    runsScored: item.runs + item.extraRuns,
+    outcome,
+    isWicket: item.wickets > 0,
+    batterName: item.batter,
+    bowlerName: item.bowler,
+    text: item.text,
+    aiText: item.text,
+    source: "ai",
+    timestamp: item.timestamp,
+  };
 }
 
 interface MatchState {
@@ -68,8 +123,10 @@ interface MatchState {
   setActiveMatch: (match: MatchDetail | null) => void;
   setCommentary: (entries: CommentaryEntry[]) => void;
   mergeCommentary: (entries: CommentaryEntry[]) => void;
+  applyBallBatch: (entries: CommentaryEntry[], latestScore?: MatchDetail | null) => void;
   prependCommentary: (entry: CommentaryEntry) => void;
   applyAiCommentary: (item: AiCommentaryItem) => void;
+  applyAiCommentaryBatch: (items: AiCommentaryItem[]) => void;
   setCommentaryAiStatus: (available: boolean | null, message: string | null) => void;
   setInningsSummaries: (
     summaries: InningsSummary[],
@@ -104,9 +161,35 @@ export const useMatchStore = create<MatchState>((set) => ({
   setCommentary: (commentary) => set({ commentary }),
 
   mergeCommentary: (entries) =>
-    set((state) => ({
-      commentary: mergeAndSortCommentary(state.commentary, entries),
-    })),
+    set((state) => {
+      if (entries.length === 0) return state;
+      return { commentary: mergeAndSortCommentary(state.commentary, entries) };
+    }),
+
+  applyBallBatch: (entries, latestScore) =>
+    set((state) => {
+      const nextCommentary =
+        entries.length > 0
+          ? mergeAndSortCommentary(state.commentary, entries)
+          : state.commentary;
+
+      let nextActiveMatch = state.activeMatch;
+      if (latestScore) {
+        const currentSeq = state.activeMatch?.latestSeq ?? -1;
+        const incomingSeq = latestScore.latestSeq ?? -1;
+        if (!state.activeMatch || incomingSeq >= currentSeq) {
+          nextActiveMatch = latestScore;
+        }
+      }
+
+      if (
+        nextCommentary === state.commentary &&
+        nextActiveMatch === state.activeMatch
+      ) {
+        return state;
+      }
+      return { commentary: nextCommentary, activeMatch: nextActiveMatch };
+    }),
 
   prependCommentary: (entry) =>
     set((state) => {
@@ -121,61 +204,20 @@ export const useMatchStore = create<MatchState>((set) => ({
     }),
 
   applyAiCommentary: (item) =>
+    set((state) => ({
+      commentary: mergeAndSortCommentary(state.commentary, [
+        aiCommentaryItemToEntry(item),
+      ]),
+    })),
+
+  applyAiCommentaryBatch: (items) =>
     set((state) => {
-      const entryId = `ball-${item.matchId}-${item.seq}`;
-      const existing = state.commentary.find((c) => c.id === entryId);
-      if (existing) {
-        return {
-          commentary: mergeAndSortCommentary(state.commentary, [
-            {
-              ...existing,
-              deliveryId: item.deliveryId,
-              aiText: item.text,
-              source: "ai",
-            },
-          ]),
-        };
-      }
-      const overIndex = Math.max(0, item.overNumber - 1);
-      const outcome =
-        item.wickets > 0
-          ? "wicket"
-          : item.deliveryType === "WIDE"
-            ? "wide"
-            : item.deliveryType === "NO_BALL"
-              ? "noball"
-              : item.deliveryType === "BYE"
-                ? "bye"
-                : item.deliveryType === "LEG_BYE"
-                  ? "legbye"
-                  : item.runs === 0
-                    ? "dot"
-                    : item.runs === 4
-                      ? "four"
-                      : item.runs === 6
-                        ? "six"
-                        : "run";
+      if (items.length === 0) return state;
       return {
-        commentary: mergeAndSortCommentary(state.commentary, [
-          {
-            id: entryId,
-            matchId: item.matchId,
-            deliveryId: item.deliveryId,
-            inningsNumber: item.inningsNumber,
-            over: item.overNumber,
-            ball: item.ballNumber,
-            ballLabel: `${overIndex}.${item.ballNumber}`,
-            runsScored: item.runs + item.extraRuns,
-            outcome,
-            isWicket: item.wickets > 0,
-            batterName: item.batter,
-            bowlerName: item.bowler,
-            text: item.text,
-            aiText: item.text,
-            source: "ai",
-            timestamp: item.timestamp,
-          },
-        ]),
+        commentary: mergeAndSortCommentary(
+          state.commentary,
+          items.map(aiCommentaryItemToEntry)
+        ),
       };
     }),
 

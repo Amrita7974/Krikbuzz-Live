@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { prisma } from "../config/database";
 import {
   InningsStatus,
@@ -29,11 +30,15 @@ import {
 } from "../simulator/match-rosters";
 import type {
   ApiMatchStatus,
+  BatterStatsDto,
+  BowlerStatsDto,
   InningsScoreDto,
   MatchDetailDto,
   MatchSummaryDto,
+  OverRunPointDto,
 } from "../types/match";
 import { createNotFoundError } from "../utils/errors";
+import { formatSafeError } from "../utils/redact";
 import { createBallEvent, type WsBallEvent } from "../websocket/protocol";
 import {
   queryMatchLeaderboard,
@@ -95,19 +100,48 @@ export interface PersistedBallRecord {
   timestamp: string;
 }
 
+export interface CommitTimingMetrics {
+  txMs: number;
+  lockMs: number | null;
+  cacheHit: boolean;
+}
+
 export interface CommitDeliveryResult {
   ballEvent: WsBallEvent;
   matchCompleted: boolean;
   completedInningsNumber?: number;
   leaderboardUpdated?: LeaderboardEntryDto[];
+  dbMetrics?: CommitTimingMetrics;
+}
+
+export const MAX_MATCH_LIST_LIMIT = 100;
+export const MAX_BALLS_REPLAY_LIMIT = 500;
+export const MAX_INNINGS_DETAIL_DELIVERIES = 1_500;
+
+export function normalizeBoundedLimit(
+  requested: number | undefined,
+  maxLimit: number
+): number {
+  if (requested === undefined || !Number.isFinite(requested)) {
+    return maxLimit;
+  }
+  return Math.min(Math.max(1, Math.trunc(requested)), maxLimit);
 }
 
 export interface MatchRepository {
   ensureDemoMatch(): Promise<void>;
   listMatches(status?: ApiMatchStatus): Promise<MatchSummaryDto[]>;
   getMatchDetail(matchId: string): Promise<MatchDetailDto | null>;
-  getBallsSince(matchId: string, since: number): Promise<PersistedBallRecord[] | null>;
-  getBallEventsSince(matchId: string, since: number): Promise<WsBallEvent[]>;
+  getBallsSince(
+    matchId: string,
+    since: number,
+    limit?: number
+  ): Promise<PersistedBallRecord[] | null>;
+  getBallEventsSince(
+    matchId: string,
+    since: number,
+    limit?: number
+  ): Promise<WsBallEvent[]>;
   commitNextDelivery(
     matchId: string,
     outcomeFactory: (context: {
@@ -341,6 +375,332 @@ interface LockedMatchJoinRow {
   allInnings: MatchListRow["innings"] | null;
 }
 
+export interface InningsAggregateBattingRow {
+  name: string;
+  runs: number | bigint;
+  balls: number | bigint;
+  fours: number | bigint;
+  sixes: number | bigint;
+  isOut: boolean;
+  dismissalText: string | null;
+}
+
+export interface InningsAggregateBowlingRow {
+  name: string;
+  legalBalls: number | bigint;
+  runs: number | bigint;
+  wickets: number | bigint;
+  maidens: number | bigint;
+}
+
+export interface InningsAggregateOverRow {
+  overNumber: number;
+  runs: number | bigint;
+  wickets: number | bigint;
+  legalBalls: number | bigint;
+}
+
+export interface FullInningsAggregates {
+  batting: InningsAggregateBattingRow[];
+  bowling: InningsAggregateBowlingRow[];
+  overs: InningsAggregateOverRow[];
+}
+
+export interface InningsDetailCards {
+  batting: BatterStatsDto[];
+  bowling: BowlerStatsDto[];
+  currentOverBalls: string[];
+  oversTimeline: OverRunPointDto[];
+}
+
+export interface InningsDetailLoaderDeps {
+  fetchLatestDeliveriesDesc: (
+    inningsId: string,
+    take: number
+  ) => Promise<ScoringDeliveryRecord[]>;
+  fetchFullInningsAggregates: (
+    inningsId: string
+  ) => Promise<FullInningsAggregates>;
+}
+
+function toPlayerId(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+}
+
+export function buildInningsCardsFromAggregates(
+  aggregates: FullInningsAggregates,
+  activeState: {
+    striker: string | null;
+    currentBowler: string | null;
+    currentOverBalls: string[];
+  }
+): InningsDetailCards {
+  const batting: BatterStatsDto[] = aggregates.batting.map((row) => {
+    const runs = Number(row.runs);
+    const balls = Number(row.balls);
+    const fours = Number(row.fours);
+    const sixes = Number(row.sixes);
+    return {
+      playerId: toPlayerId(row.name),
+      name: row.name,
+      runs,
+      balls,
+      fours,
+      sixes,
+      strikeRate: balls > 0 ? Math.round(((runs * 100) / balls) * 10) / 10 : 0,
+      isOnStrike:
+        !row.isOut &&
+        activeState.striker !== null &&
+        row.name === activeState.striker,
+      isOut: Boolean(row.isOut),
+      ...(row.dismissalText ? { dismissalText: row.dismissalText } : {}),
+    };
+  });
+
+  const bowling: BowlerStatsDto[] = aggregates.bowling.map((row) => {
+    const legalBalls = Number(row.legalBalls);
+    const runs = Number(row.runs);
+    const wickets = Number(row.wickets);
+    const maidens = Number(row.maidens);
+    return {
+      playerId: toPlayerId(row.name),
+      name: row.name,
+      overs: getOversFromLegalBalls(legalBalls).display,
+      maidens,
+      runs,
+      wickets,
+      economy: calculateRunRate(runs, legalBalls),
+      isCurrent:
+        activeState.currentBowler !== null &&
+        row.name === activeState.currentBowler,
+    };
+  });
+
+  let cumulativeRuns = 0;
+  let runningLegalBalls = 0;
+  const oversTimeline: OverRunPointDto[] = [...aggregates.overs]
+    .sort((a, b) => Number(a.overNumber) - Number(b.overNumber))
+    .map((row) => {
+      const runs = Number(row.runs);
+      const wickets = Number(row.wickets);
+      const legalBalls = Number(row.legalBalls);
+      cumulativeRuns += runs;
+      runningLegalBalls += legalBalls;
+      return {
+        over: Number(row.overNumber),
+        runs,
+        cumulativeRuns,
+        runRate: calculateRunRate(cumulativeRuns, runningLegalBalls),
+        wickets,
+      };
+    });
+
+  return {
+    batting,
+    bowling,
+    currentOverBalls: activeState.currentOverBalls,
+    oversTimeline,
+  };
+}
+
+/**
+ * Loads innings cards using the latest MAX_INNINGS_DETAIL_DELIVERIES rows in strict seq ASC order.
+ * - Normal innings (<= 1,500 deliveries): single query, full card & lineup fidelity.
+ * - Large innings (> 1,500 deliveries): keeps the newest 1,500 deliveries for currentOverBalls
+ *   and active striker/bowler, and fetches DB-side aggregates so full-innings statistics stay exact.
+ */
+export async function loadInningsDetailCards(
+  deps: InningsDetailLoaderDeps,
+  currentInnings: MatchListRow["innings"][number],
+  oversPerInnings: number
+): Promise<InningsDetailCards> {
+  const rawDesc = await deps.fetchLatestDeliveriesDesc(
+    currentInnings.id,
+    MAX_INNINGS_DETAIL_DELIVERIES + 1
+  );
+  const isTruncated = rawDesc.length > MAX_INNINGS_DETAIL_DELIVERIES;
+  const latestWindowAsc = (
+    isTruncated ? rawDesc.slice(0, MAX_INNINGS_DETAIL_DELIVERIES) : rawDesc
+  ).sort((a, b) => a.seq - b.seq);
+
+  const currentInningsCompleted =
+    currentInnings.status === InningsStatus.COMPLETED;
+
+  if (!isTruncated) {
+    const lineupState = deriveLineupState(
+      currentInnings,
+      oversPerInnings,
+      latestWindowAsc
+    );
+    const cards = deriveInningsCards(latestWindowAsc, {
+      inningsCompleted: currentInningsCompleted,
+      ...(!currentInningsCompleted
+        ? {
+            striker: lineupState.striker,
+            nonStriker: lineupState.nonStriker,
+            currentBowler: lineupState.currentBowler,
+          }
+        : {}),
+    });
+    return {
+      batting: cards.batting,
+      bowling: cards.bowling,
+      currentOverBalls: cards.currentOverBalls,
+      oversTimeline: cards.oversTimeline,
+    };
+  }
+
+  let sliceLegalBalls = 0;
+  for (const d of latestWindowAsc) {
+    if (d.isLegal) sliceLegalBalls += 1;
+  }
+  const priorLegalBalls = Math.max(0, currentInnings.legalBalls - sliceLegalBalls);
+
+  // Skip deriveLineupState when earlier deliveries are omitted; rely on cricket-law
+  // derivation from the latest deliveries plus exact full-innings aggregates.
+  const tailCards = deriveInningsCards(latestWindowAsc, {
+    inningsCompleted: currentInningsCompleted,
+    priorLegalBalls,
+    useLastDeliveryOver: true,
+  });
+  const aggregates = await deps.fetchFullInningsAggregates(currentInnings.id);
+
+  return buildInningsCardsFromAggregates(aggregates, {
+    striker: tailCards.striker,
+    currentBowler: tailCards.currentBowler,
+    currentOverBalls: tailCards.currentOverBalls,
+  });
+}
+
+async function queryFullInningsAggregates(
+  inningsId: string
+): Promise<FullInningsAggregates> {
+  const [batting, bowling, overs] = await Promise.all([
+    prisma.$queryRaw<InningsAggregateBattingRow[]>`
+      WITH player_events AS (
+        SELECT
+          d.batter AS name,
+          (d.seq::bigint * 3) AS first_order,
+          CASE WHEN d."deliveryType"::text IN ('NORMAL', 'NO_BALL') THEN d.runs ELSE 0 END AS runs,
+          CASE WHEN d."deliveryType"::text <> 'WIDE' THEN 1 ELSE 0 END AS balls,
+          CASE WHEN d."deliveryType"::text IN ('NORMAL', 'NO_BALL') AND d.runs = 4 THEN 1 ELSE 0 END AS fours,
+          CASE WHEN d."deliveryType"::text IN ('NORMAL', 'NO_BALL') AND d.runs = 6 THEN 1 ELSE 0 END AS sixes,
+          FALSE AS is_out,
+          NULL::text AS dismissal_text,
+          NULL::int AS dismissal_seq
+        FROM "deliveries" d
+        WHERE d."inningsId" = ${inningsId}
+
+        UNION ALL
+
+        SELECT
+          d."nonStriker" AS name,
+          (d.seq::bigint * 3 + 1) AS first_order,
+          0 AS runs,
+          0 AS balls,
+          0 AS fours,
+          0 AS sixes,
+          FALSE AS is_out,
+          NULL::text AS dismissal_text,
+          NULL::int AS dismissal_seq
+        FROM "deliveries" d
+        WHERE d."inningsId" = ${inningsId}
+          AND d."nonStriker" IS NOT NULL
+
+        UNION ALL
+
+        SELECT
+          COALESCE(d."wicketPlayer", d.batter) AS name,
+          (d.seq::bigint * 3 + 2) AS first_order,
+          0 AS runs,
+          0 AS balls,
+          0 AS fours,
+          0 AS sixes,
+          TRUE AS is_out,
+          COALESCE(d."dismissalType", 'out') AS dismissal_text,
+          d.seq AS dismissal_seq
+        FROM "deliveries" d
+        WHERE d."inningsId" = ${inningsId}
+          AND d.wickets > 0
+      )
+      SELECT
+        name,
+        SUM(runs) AS runs,
+        SUM(balls) AS balls,
+        SUM(fours) AS fours,
+        SUM(sixes) AS sixes,
+        BOOL_OR(is_out) AS "isOut",
+        (ARRAY_AGG(dismissal_text ORDER BY dismissal_seq DESC) FILTER (WHERE dismissal_text IS NOT NULL))[1] AS "dismissalText"
+      FROM player_events
+      GROUP BY name
+      ORDER BY MIN(first_order) ASC
+    `,
+    prisma.$queryRaw<InningsAggregateBowlingRow[]>`
+      WITH bowler_deliveries AS (
+        SELECT
+          d.seq,
+          d."overNumber",
+          d.bowler,
+          d."isLegal",
+          d.wickets,
+          d."dismissalType",
+          CASE
+            WHEN d."deliveryType"::text IN ('BYE', 'LEG_BYE', 'PENALTY') THEN 0
+            ELSE d.runs + d."extraRuns"
+          END AS bowler_runs
+        FROM "deliveries" d
+        WHERE d."inningsId" = ${inningsId}
+      ),
+      maiden_overs AS (
+        SELECT
+          bowler,
+          COUNT(*) AS maidens
+        FROM (
+          SELECT
+            "overNumber",
+            bowler,
+            SUM(CASE WHEN "isLegal" THEN 1 ELSE 0 END) AS legal_balls,
+            SUM(bowler_runs) AS runs_conceded
+          FROM bowler_deliveries
+          GROUP BY "overNumber", bowler
+        ) ov
+        WHERE ov.legal_balls = ${BALLS_PER_OVER} AND ov.runs_conceded = 0
+        GROUP BY bowler
+      )
+      SELECT
+        bd.bowler AS name,
+        SUM(CASE WHEN bd."isLegal" THEN 1 ELSE 0 END) AS "legalBalls",
+        SUM(bd.bowler_runs) AS runs,
+        SUM(
+          CASE
+            WHEN bd.wickets > 0
+              AND POSITION('run out' IN LOWER(COALESCE(bd."dismissalType", ''))) = 0
+            THEN bd.wickets
+            ELSE 0
+          END
+        ) AS wickets,
+        COALESCE(MAX(mo.maidens), 0) AS maidens
+      FROM bowler_deliveries bd
+      LEFT JOIN maiden_overs mo ON mo.bowler = bd.bowler
+      GROUP BY bd.bowler
+      ORDER BY MIN(bd.seq) ASC
+    `,
+    prisma.$queryRaw<InningsAggregateOverRow[]>`
+      SELECT
+        d."overNumber" AS "overNumber",
+        SUM(d.runs + d."extraRuns") AS runs,
+        SUM(d.wickets) AS wickets,
+        SUM(CASE WHEN d."isLegal" THEN 1 ELSE 0 END) AS "legalBalls"
+      FROM "deliveries" d
+      WHERE d."inningsId" = ${inningsId}
+      GROUP BY d."overNumber"
+      ORDER BY d."overNumber" ASC
+    `,
+  ]);
+
+  return { batting, bowling, overs };
+}
+
 export const prismaMatchRepository: MatchRepository = {
   async ensureDemoMatch(): Promise<void> {
     await prisma.$transaction(async (tx) => {
@@ -399,6 +759,7 @@ export const prismaMatchRepository: MatchRepository = {
       where: dbStatuses ? { status: { in: dbStatuses } } : undefined,
       include: matchInclude,
       orderBy: [{ status: "asc" }, { startTime: "desc" }, { createdAt: "desc" }],
+      take: MAX_MATCH_LIST_LIMIT,
     });
 
     return rows.map((row) => mapMatchSummary(row));
@@ -415,30 +776,43 @@ export const prismaMatchRepository: MatchRepository = {
       match.innings.find((inn) => inn.inningsNumber === match.currentInnings) ??
       match.innings[match.innings.length - 1];
 
-    const deliveries = currentInnings
-      ? await prisma.delivery.findMany({
-          where: { inningsId: currentInnings.id },
-          orderBy: { seq: "asc" },
-          select: {
-            seq: true,
-            overNumber: true,
-            ballNumber: true,
-            batter: true,
-            nonStriker: true,
-            bowler: true,
-            runs: true,
-            extraRuns: true,
-            wickets: true,
-            wicketPlayer: true,
-            dismissalType: true,
-            deliveryType: true,
-            isLegal: true,
-            createdAt: true,
+    const cards: InningsDetailCards = currentInnings
+      ? await loadInningsDetailCards(
+          {
+            fetchLatestDeliveriesDesc: (inningsId, take) =>
+              prisma.delivery.findMany({
+                where: { inningsId },
+                orderBy: { seq: "desc" },
+                take,
+                select: {
+                  seq: true,
+                  overNumber: true,
+                  ballNumber: true,
+                  batter: true,
+                  nonStriker: true,
+                  bowler: true,
+                  runs: true,
+                  extraRuns: true,
+                  wickets: true,
+                  wicketPlayer: true,
+                  dismissalType: true,
+                  deliveryType: true,
+                  isLegal: true,
+                  createdAt: true,
+                },
+              }),
+            fetchFullInningsAggregates: queryFullInningsAggregates,
           },
-        })
-      : [];
+          currentInnings,
+          match.oversPerInnings
+        )
+      : {
+          batting: [],
+          bowling: [],
+          currentOverBalls: [],
+          oversTimeline: [],
+        };
 
-    const cards = deriveInningsCards(deliveries);
     const inningsDtos = match.innings.map((inn) =>
       mapInningsSummary(
         match,
@@ -464,7 +838,8 @@ export const prismaMatchRepository: MatchRepository = {
 
   async getBallsSince(
     matchId: string,
-    since: number
+    since: number,
+    limit?: number
   ): Promise<PersistedBallRecord[] | null> {
     const exists = await prisma.match.findUnique({
       where: { id: matchId },
@@ -472,9 +847,11 @@ export const prismaMatchRepository: MatchRepository = {
     });
     if (!exists) return null;
 
+    const boundedLimit = normalizeBoundedLimit(limit, MAX_BALLS_REPLAY_LIMIT);
     const rows = await prisma.delivery.findMany({
       where: { matchId, seq: { gt: since } },
       orderBy: { seq: "asc" },
+      take: boundedLimit,
       select: {
         seq: true,
         matchId: true,
@@ -517,10 +894,16 @@ export const prismaMatchRepository: MatchRepository = {
     }));
   },
 
-  async getBallEventsSince(matchId: string, since: number): Promise<WsBallEvent[]> {
+  async getBallEventsSince(
+    matchId: string,
+    since: number,
+    limit?: number
+  ): Promise<WsBallEvent[]> {
+    const boundedLimit = normalizeBoundedLimit(limit, MAX_BALLS_REPLAY_LIMIT);
     const rows = await prisma.delivery.findMany({
       where: { matchId, seq: { gt: since } },
       orderBy: { seq: "asc" },
+      take: boundedLimit,
       select: {
         seq: true,
         matchId: true,
@@ -604,8 +987,15 @@ export const prismaMatchRepository: MatchRepository = {
     let nextCacheEntry: CachedInningsState | null = null;
     let shouldClearCache = false;
     let scoredAnyPredictions = false;
+    const txStartedAt = performance.now();
+    let lockDoneMs: number | null = null;
+    let cacheHit = false;
+    let inningsCompletedFlag = false;
+    let committedSeq: number | undefined;
 
-    const txResult = await prisma.$transaction(async (tx) => {
+    let txResult: CommitDeliveryResult;
+    try {
+      txResult = await prisma.$transaction(async (tx) => {
       // Single round-trip: acquire FOR UPDATE lock on match, load active innings AND
       // all innings summaries via JSON aggregation (avoids extra SELECT after UPDATE).
       const lockedRows = await tx.$queryRaw<LockedMatchJoinRow[]>`
@@ -666,6 +1056,7 @@ export const prismaMatchRepository: MatchRepository = {
       `;
 
       const lockedMatch = lockedRows[0];
+      lockDoneMs = Math.round(performance.now() - txStartedAt);
       if (!lockedMatch) {
         throw createNotFoundError(`Match not found: ${matchId}`);
       }
@@ -726,6 +1117,7 @@ export const prismaMatchRepository: MatchRepository = {
         cached.inningsId === activeInnings.id &&
         cached.latestSeq === lockedMatch.latestSeq
       ) {
+        cacheHit = true;
         priorDeliveries = cached.deliveries;
         currentState = cached.state;
       } else {
@@ -764,7 +1156,9 @@ export const prismaMatchRepository: MatchRepository = {
       });
 
       const applied = applyDeliveryToInnings(currentState, outcome);
+      inningsCompletedFlag = applied.inningsCompleted;
       const nextSeq = lockedMatch.latestSeq + 1;
+      committedSeq = nextSeq;
       const newDeliveryId = crypto.randomUUID();
       const updatedInningsStatus = applied.inningsCompleted
         ? InningsStatus.COMPLETED
@@ -1144,7 +1538,16 @@ export const prismaMatchRepository: MatchRepository = {
         innings: mergedInnings,
       };
 
-      const cards = deriveInningsCards(allCurrentDeliveries);
+      const cards = deriveInningsCards(allCurrentDeliveries, {
+        inningsCompleted: applied.inningsCompleted,
+        ...(!applied.inningsCompleted
+          ? {
+              striker: applied.nextState.striker,
+              nonStriker: applied.nextState.nonStriker,
+              currentBowler: applied.nextState.currentBowler,
+            }
+          : {}),
+      });
       const scoreSnapshot: MatchDetailDto = {
         ...mapMatchSummary(assembledMatch),
         innings: assembledMatch.innings.map((inn) =>
@@ -1204,7 +1607,48 @@ export const prismaMatchRepository: MatchRepository = {
         matchCompleted: nextMatchStatus === MatchStatus.COMPLETED,
         ...(completedInningsNumber !== undefined ? { completedInningsNumber } : {}),
       };
-    });
+      });
+    } catch (error) {
+      const totalMs = Math.round(performance.now() - txStartedAt);
+      const errorCode =
+        typeof error === "object" &&
+        error !== null &&
+        "code" in error &&
+        typeof (error as { code?: unknown }).code === "string"
+          ? (error as { code: string }).code
+          : undefined;
+      console.warn(
+        "[SIM_DB_TIMING]",
+        JSON.stringify({
+          matchId,
+          event: "tx_error",
+          totalMs,
+          lockMs: lockDoneMs,
+          cacheHit,
+          inningsCompleted: inningsCompletedFlag,
+          errorName: error instanceof Error ? error.name : "Error",
+          errorCode,
+          message: formatSafeError(error),
+        })
+      );
+      throw error;
+    }
+
+    const totalTxMs = Math.round(performance.now() - txStartedAt);
+    if (totalTxMs > 1_000) {
+      console.warn(
+        "[SIM_DB_TIMING]",
+        JSON.stringify({
+          matchId,
+          event: "tx_slow",
+          seq: committedSeq,
+          totalMs: totalTxMs,
+          lockMs: lockDoneMs,
+          cacheHit,
+          inningsCompleted: inningsCompletedFlag,
+        })
+      );
+    }
 
     // Update cache strictly AFTER database commit succeeds.
     if (shouldClearCache) {
@@ -1213,11 +1657,17 @@ export const prismaMatchRepository: MatchRepository = {
       activeInningsCache.set(matchId, nextCacheEntry);
     }
 
+    const dbMetrics: CommitTimingMetrics = {
+      txMs: totalTxMs,
+      lockMs: lockDoneMs,
+      cacheHit,
+    };
+
     if (scoredAnyPredictions) {
       const leaderboardUpdated = await queryMatchLeaderboard(matchId);
-      return { ...txResult, leaderboardUpdated };
+      return { ...txResult, leaderboardUpdated, dbMetrics };
     }
 
-    return txResult;
+    return { ...txResult, dbMetrics };
   },
 };

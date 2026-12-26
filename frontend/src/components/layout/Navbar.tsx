@@ -1,6 +1,6 @@
 "use client";
 
-import { Suspense } from "react";
+import { Suspense, useEffect, useRef } from "react";
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
@@ -58,6 +58,17 @@ function DesktopNavLinksFallback() {
   );
 }
 
+function MobileNavRouteWatcher() {
+  const pathname = usePathname();
+  const setMobileNavOpen = useUIStore((state) => state.setMobileNavOpen);
+
+  useEffect(() => {
+    setMobileNavOpen(false);
+  }, [pathname, setMobileNavOpen]);
+
+  return null;
+}
+
 export function Navbar() {
   const mounted = useMounted();
   const { user, isLoading, logout } = useAuth();
@@ -65,6 +76,57 @@ export function Navbar() {
   const isMobileNavOpen = useUIStore((state) => state.isMobileNavOpen);
   const toggleMobileNav = useUIStore((state) => state.toggleMobileNav);
   const setMobileNavOpen = useUIStore((state) => state.setMobileNavOpen);
+  const toggleButtonRef = useRef<HTMLButtonElement | null>(null);
+  const mobileMenuRef = useRef<HTMLDivElement | null>(null);
+  const wasOpenRef = useRef(false);
+  const restoreFocusOnCloseRef = useRef(false);
+
+  useEffect(() => {
+    if (isMobileNavOpen && !wasOpenRef.current) {
+      const firstFocusable = mobileMenuRef.current?.querySelector<HTMLElement>(
+        "a[href], button:not([disabled])"
+      );
+      firstFocusable?.focus();
+    } else if (!isMobileNavOpen && wasOpenRef.current) {
+      if (restoreFocusOnCloseRef.current) {
+        restoreFocusOnCloseRef.current = false;
+        toggleButtonRef.current?.focus();
+      }
+    }
+    wasOpenRef.current = isMobileNavOpen;
+  }, [isMobileNavOpen]);
+
+  useEffect(() => {
+    if (!isMobileNavOpen) return;
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        restoreFocusOnCloseRef.current = true;
+        setMobileNavOpen(false);
+      }
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) return;
+      if (
+        toggleButtonRef.current?.contains(target) ||
+        mobileMenuRef.current?.contains(target)
+      ) {
+        return;
+      }
+      restoreFocusOnCloseRef.current = false;
+      setMobileNavOpen(false);
+    };
+
+    document.addEventListener("keydown", handleKeyDown);
+    document.addEventListener("pointerdown", handlePointerDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+      document.removeEventListener("pointerdown", handlePointerDown);
+    };
+  }, [isMobileNavOpen, setMobileNavOpen]);
 
   return (
     <header className="sticky top-0 z-40 border-b border-border bg-canvas/90 backdrop-blur-md">
@@ -90,6 +152,9 @@ export function Navbar() {
 
           <Suspense fallback={<DesktopNavLinksFallback />}>
             <DesktopNavLinks />
+          </Suspense>
+          <Suspense fallback={null}>
+            <MobileNavRouteWatcher />
           </Suspense>
         </div>
 
@@ -139,12 +204,13 @@ export function Navbar() {
         </div>
 
         <button
+          ref={toggleButtonRef}
           type="button"
           onClick={toggleMobileNav}
           aria-expanded={isMobileNavOpen}
           aria-controls="mobile-navigation"
           aria-label={isMobileNavOpen ? "Close menu" : "Open menu"}
-          className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-border bg-surface text-text-primary md:hidden"
+          className="relative z-10 inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-text-primary md:hidden"
         >
           {isMobileNavOpen ? (
             <X className="h-4 w-4" aria-hidden="true" />
@@ -156,6 +222,7 @@ export function Navbar() {
 
       {isMobileNavOpen && (
         <div
+          ref={mobileMenuRef}
           id="mobile-navigation"
           className="border-t border-border bg-surface px-4 py-4 md:hidden"
         >

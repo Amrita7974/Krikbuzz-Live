@@ -1,10 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import { AlertCircle, MessageSquareText, Sparkles } from "lucide-react";
 import type { BallOutcome, CommentaryEntry } from "@/types";
 import { formatClockTime } from "@/utils";
 import {
   Badge,
+  Button,
   Card,
   CardHeader,
   CardTitle,
@@ -13,6 +15,8 @@ import {
   Skeleton,
   type BadgeVariant,
 } from "@/components/common";
+
+export const COMMENTARY_PAGE_SIZE = 30;
 
 interface CommentaryPanelProps {
   entries: CommentaryEntry[];
@@ -43,6 +47,8 @@ export function CommentaryPanel({
   aiMessage,
   onRetry,
 }: CommentaryPanelProps) {
+  const [visibleCount, setVisibleCount] = useState(COMMENTARY_PAGE_SIZE);
+
   if (isLoading) {
     return (
       <Card className="p-5 space-y-4" aria-label="Loading commentary">
@@ -63,6 +69,26 @@ export function CommentaryPanel({
     return <ErrorState title="Commentary unavailable" message={error} onRetry={onRetry} />;
   }
 
+  const visibleEntries = entries.slice(0, visibleCount);
+  const remainingCount = Math.max(0, entries.length - visibleEntries.length);
+
+  // Group chronologically (newest innings first, newest delivery first inside each group).
+  const inningsGroups: Array<{
+    inningsNumber: number;
+    items: CommentaryEntry[];
+  }> = [];
+  for (const entry of visibleEntries) {
+    const lastGroup = inningsGroups[inningsGroups.length - 1];
+    if (lastGroup && lastGroup.inningsNumber === entry.inningsNumber) {
+      lastGroup.items.push(entry);
+    } else {
+      inningsGroups.push({
+        inningsNumber: entry.inningsNumber,
+        items: [entry],
+      });
+    }
+  }
+
   return (
     <Card className="overflow-hidden">
       <CardHeader className="flex-wrap gap-2">
@@ -77,7 +103,11 @@ export function CommentaryPanel({
           {aiAvailable === false && (
             <Badge variant="warning">AI Unavailable</Badge>
           )}
-          <Badge variant="neutral">{entries.length} events</Badge>
+          <Badge variant="neutral">
+            {remainingCount > 0
+              ? `${visibleEntries.length} of ${entries.length} loaded`
+              : `${entries.length} events`}
+          </Badge>
         </div>
       </CardHeader>
 
@@ -104,42 +134,92 @@ export function CommentaryPanel({
           />
         </div>
       ) : (
-        <ul className="divide-y divide-border" aria-live="polite">
-          {entries.map((entry) => {
-            const outcomeMeta = outcomeBadgeMap[entry.outcome];
-            const badgeLabel =
-              entry.outcome === "run" ? String(entry.runsScored) : outcomeMeta.label;
-            const hasAiText = Boolean(entry.aiText);
-
-            return (
-              <li
-                key={entry.id}
-                className="flex flex-col gap-2 px-5 py-4 sm:flex-row sm:items-start sm:gap-4"
+        <>
+          <div aria-live="polite">
+            {inningsGroups.map((group) => (
+              <section
+                key={group.inningsNumber}
+                aria-label={`Innings ${group.inningsNumber} commentary`}
               >
-                <div className="flex items-center gap-2 sm:w-28 sm:shrink-0">
-                  <span className="font-mono text-xs font-semibold text-text-secondary tabular-nums">
-                    {entry.ballLabel}
-                  </span>
-                  <Badge variant={outcomeMeta.variant}>{badgeLabel}</Badge>
+                <div className="border-y border-border bg-canvas/70 px-5 py-2 text-xs font-semibold uppercase tracking-wider text-text-muted">
+                  Innings {group.inningsNumber}
                 </div>
-                <div className="min-w-0 flex-1">
-                  <p className="text-sm leading-relaxed text-text-primary">
-                    {hasAiText ? entry.aiText : entry.text}
-                  </p>
-                  <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
-                    <span>
-                      {entry.bowlerName} to {entry.batterName}
-                      {entry.timestamp ? ` · ${formatClockTime(entry.timestamp)}` : ""}
-                    </span>
-                    {hasAiText && (
-                      <Badge variant="accent">AI</Badge>
-                    )}
-                  </div>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+                <ul className="divide-y divide-border">
+                  {group.items.map((entry) => {
+                    const outcomeMeta = outcomeBadgeMap[entry.outcome];
+                    const badgeLabel =
+                      entry.outcome === "run"
+                        ? String(entry.runsScored)
+                        : outcomeMeta.label;
+                    const hasAiText = Boolean(entry.aiText);
+
+                    return (
+                      <li
+                        key={entry.id}
+                        className="flex flex-col gap-2 px-5 py-4 sm:flex-row sm:items-start sm:gap-4"
+                      >
+                        <div className="flex items-center gap-2 sm:w-28 sm:shrink-0">
+                          <span className="font-mono text-xs font-semibold text-text-secondary tabular-nums">
+                            {entry.ballLabel}
+                          </span>
+                          <Badge variant={outcomeMeta.variant}>
+                            {badgeLabel}
+                          </Badge>
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm leading-relaxed text-text-primary">
+                            {hasAiText ? entry.aiText : entry.text}
+                          </p>
+                          <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                            <span>
+                              {entry.bowlerName} to {entry.batterName}
+                              {entry.timestamp
+                                ? ` · ${formatClockTime(entry.timestamp)}`
+                                : ""}
+                            </span>
+                            {hasAiText && <Badge variant="accent">AI</Badge>}
+                          </div>
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </section>
+            ))}
+          </div>
+
+          {(remainingCount > 0 || visibleCount > COMMENTARY_PAGE_SIZE) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-canvas/40 px-5 py-3">
+              {remainingCount > 0 ? (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() =>
+                    setVisibleCount((prev) => prev + COMMENTARY_PAGE_SIZE)
+                  }
+                >
+                  Show earlier ({Math.min(COMMENTARY_PAGE_SIZE, remainingCount)} of{" "}
+                  {remainingCount} more)
+                </Button>
+              ) : (
+                <span className="text-xs text-text-muted">
+                  Showing all {entries.length} loaded deliveries.
+                </span>
+              )}
+              {visibleCount > COMMENTARY_PAGE_SIZE && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setVisibleCount(COMMENTARY_PAGE_SIZE)}
+                >
+                  Show latest {COMMENTARY_PAGE_SIZE}
+                </Button>
+              )}
+            </div>
+          )}
+        </>
       )}
     </Card>
   );

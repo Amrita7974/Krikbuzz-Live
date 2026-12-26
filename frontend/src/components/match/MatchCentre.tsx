@@ -1,9 +1,9 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ArrowLeft, MapPin, Radio } from "lucide-react";
-import { MATCH_TABS, ROUTES } from "@/constants";
+import { MATCH_TABS, type MatchTabId, ROUTES } from "@/constants";
 import { useMatchRoom } from "@/hooks";
 import {
   chatService,
@@ -35,12 +35,15 @@ import { LeaderboardPanel } from "@/components/leaderboard";
 import { PredictionsPanel } from "@/components/predictions";
 import { ScoreboardPanel } from "@/components/scoreboard";
 
+const INITIAL_COMMENTARY_WINDOW = 150;
+
 interface MatchCentreProps {
   matchId: string;
 }
 
 export function MatchCentre({ matchId }: MatchCentreProps) {
-  const { connectionStatus } = useMatchRoom(matchId);
+  const [wsSince, setWsSince] = useState<number | null>(null);
+  const { connectionStatus } = useMatchRoom(matchId, wsSince);
   const user = useAuthStore((state) => state.user);
   const activeMatch = useMatchStore((state) => state.activeMatch);
   const commentary = useMatchStore((state) => state.commentary);
@@ -59,7 +62,9 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
   const chatMessages = useMatchStore((state) => state.chatMessages);
   const setActiveMatch = useMatchStore((state) => state.setActiveMatch);
   const mergeCommentary = useMatchStore((state) => state.mergeCommentary);
-  const applyAiCommentary = useMatchStore((state) => state.applyAiCommentary);
+  const applyAiCommentaryBatch = useMatchStore(
+    (state) => state.applyAiCommentaryBatch
+  );
   const setCommentaryAiStatus = useMatchStore(
     (state) => state.setCommentaryAiStatus
   );
@@ -72,6 +77,32 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
 
   const activeTab = useUIStore((state) => state.activeMatchTab);
   const setActiveTab = useUIStore((state) => state.setActiveMatchTab);
+  const [focusedTab, setFocusedTab] = useState<MatchTabId>(activeTab);
+  const tabButtonRefs = useRef<Partial<Record<MatchTabId, HTMLButtonElement | null>>>({});
+
+  const handleTabKeyDown = (
+    event: KeyboardEvent<HTMLButtonElement>,
+    currentIndex: number
+  ) => {
+    let nextIndex: number | null = null;
+    if (event.key === "ArrowRight") {
+      nextIndex = (currentIndex + 1) % MATCH_TABS.length;
+    } else if (event.key === "ArrowLeft") {
+      nextIndex = (currentIndex - 1 + MATCH_TABS.length) % MATCH_TABS.length;
+    }
+
+    if (nextIndex === null) return;
+    event.preventDefault();
+    const nextTab = MATCH_TABS[nextIndex];
+    setFocusedTab(nextTab.id);
+    const nextButton = tabButtonRefs.current[nextTab.id];
+    nextButton?.focus();
+    nextButton?.scrollIntoView({
+      behavior: "auto",
+      block: "nearest",
+      inline: "nearest",
+    });
+  };
 
   const [isMatchLoading, setIsMatchLoading] = useState(true);
   const [matchError, setMatchError] = useState<string | null>(null);
@@ -90,6 +121,7 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
     try {
       const detail = await matchService.getMatchById(matchId);
       setActiveMatch(detail);
+      setWsSince((prev) => (prev === null ? (detail.latestSeq ?? 0) : prev));
     } catch (err) {
       const apiError = err as ApiError;
       setMatchError(apiError.message || "Unable to load match details.");
@@ -102,11 +134,14 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
     setCommentaryLoading(true);
     setCommentaryError(null);
     try {
-      const balls = await matchService.getBallsSince(matchId, 0);
-      const socket = getSocket();
+      const latestSeq = useMatchStore.getState().activeMatch?.latestSeq ?? 0;
+      const startSince = Math.max(0, latestSeq - INITIAL_COMMENTARY_WINDOW);
+      const balls = await matchService.getBallsSince(matchId, startSince);
+      let maxSeq = startSince;
       for (const ball of balls) {
-        socket.updateSince(ball.seq);
+        if (ball.seq > maxSeq) maxSeq = ball.seq;
       }
+      getSocket().updateSince(maxSeq);
       mergeCommentary(balls.map(ballToCommentaryEntry));
       setCommentaryError(null);
     } catch (err) {
@@ -152,6 +187,8 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
   useEffect(() => {
     let active = true;
 
+    // Fetch authoritative match detail first so we open the WebSocket at latestSeq
+    // and load only the recent commentary window instead of replaying 1,800+ old balls.
     matchService
       .getMatchById(matchId)
       .then((detail) => {
@@ -159,28 +196,34 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
         setActiveMatch(detail);
         setMatchError(null);
         setIsMatchLoading(false);
+
+        const latestSeq = detail.latestSeq ?? 0;
+        const startSince = Math.max(0, latestSeq - INITIAL_COMMENTARY_WINDOW);
+        setWsSince(latestSeq);
+
+        return matchService
+          .getBallsSince(matchId, startSince)
+          .then((balls) => {
+            if (!active) return;
+            let maxSeq = latestSeq;
+            for (const ball of balls) {
+              if (ball.seq > maxSeq) maxSeq = ball.seq;
+            }
+            getSocket().updateSince(maxSeq);
+            mergeCommentary(balls.map(ballToCommentaryEntry));
+            setCommentaryError(null);
+            setCommentaryLoading(false);
+          })
+          .catch((err: ApiError) => {
+            if (!active) return;
+            setCommentaryError(err.message || "Unable to load deliveries.");
+            setCommentaryLoading(false);
+          });
       })
       .catch((err: ApiError) => {
         if (!active) return;
         setMatchError(err.message || "Unable to load match details.");
         setIsMatchLoading(false);
-      });
-
-    matchService
-      .getBallsSince(matchId, 0)
-      .then((balls) => {
-        if (!active) return;
-        const socket = getSocket();
-        for (const ball of balls) {
-          socket.updateSince(ball.seq);
-        }
-        mergeCommentary(balls.map(ballToCommentaryEntry));
-        setCommentaryError(null);
-        setCommentaryLoading(false);
-      })
-      .catch((err: ApiError) => {
-        if (!active) return;
-        setCommentaryError(err.message || "Unable to load deliveries.");
         setCommentaryLoading(false);
       });
 
@@ -209,15 +252,13 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
         setChatMessages([]);
       });
 
-    // Non-blocking AI commentary history & availability fetch.
+    // Non-blocking AI commentary history & availability fetch (single batched merge).
     commentaryService
       .getCommentary(matchId, 50)
       .then((payload) => {
         if (!active) return;
         setCommentaryAiStatus(payload.aiAvailable, payload.message ?? null);
-        for (const item of payload.commentary) {
-          applyAiCommentary(item);
-        }
+        applyAiCommentaryBatch(payload.commentary);
       })
       .catch(() => {
         if (!active) return;
@@ -245,13 +286,14 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
 
     return () => {
       active = false;
+      setWsSince(null);
       resetActiveMatch();
     };
   }, [
     matchId,
     setActiveMatch,
     mergeCommentary,
-    applyAiCommentary,
+    applyAiCommentaryBatch,
     setCommentaryAiStatus,
     setInningsSummaries,
     setLeaderboard,
@@ -350,39 +392,95 @@ export function MatchCentre({ matchId }: MatchCentreProps) {
         </Card>
       )}
 
-      <div
-        role="tablist"
-        aria-label="Match centre sections"
-        className="flex gap-1 overflow-x-auto rounded-xl border border-border bg-surface p-1"
-      >
-        {MATCH_TABS.map((tab) => (
-          <button
-            key={tab.id}
-            role="tab"
-            type="button"
-            aria-selected={activeTab === tab.id}
-            onClick={() => setActiveTab(tab.id)}
-            className={cn(
-              "whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium transition-colors cursor-pointer",
-              activeTab === tab.id
-                ? "bg-accent text-canvas font-semibold"
-                : "text-text-secondary hover:bg-surface-elevated hover:text-text-primary"
-            )}
-          >
-            {tab.label}
-          </button>
-        ))}
+      <div className="relative">
+        <div
+          role="tablist"
+          aria-label="Match centre sections"
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+              setFocusedTab(activeTab);
+            }
+          }}
+          className="flex gap-1 overflow-x-auto rounded-xl border border-border bg-surface p-1 pr-8 md:pr-1"
+        >
+          {MATCH_TABS.map((tab, index) => {
+            const isSelected = activeTab === tab.id;
+            const isTabStop = focusedTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                ref={(el) => {
+                  tabButtonRefs.current[tab.id] = el;
+                }}
+                id={`match-tab-${tab.id}`}
+                role="tab"
+                type="button"
+                aria-selected={isSelected}
+                aria-controls={`match-tabpanel-${tab.id}`}
+                tabIndex={isTabStop ? 0 : -1}
+                onClick={() => {
+                  setFocusedTab(tab.id);
+                  setActiveTab(tab.id);
+                }}
+                onFocus={() => setFocusedTab(tab.id)}
+                onKeyDown={(event) => handleTabKeyDown(event, index)}
+                className={cn(
+                  "shrink-0 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-medium transition-colors cursor-pointer",
+                  isSelected
+                    ? "bg-accent text-canvas font-semibold"
+                    : "text-text-secondary hover:bg-surface-elevated hover:text-text-primary"
+                )}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-y-px right-px w-10 rounded-r-xl bg-gradient-to-l from-surface via-surface/85 to-transparent md:hidden"
+        />
       </div>
 
-      <div role="tabpanel">
+      <div
+        role="tabpanel"
+        id={`match-tabpanel-${activeTab}`}
+        aria-labelledby={`match-tab-${activeTab}`}
+        tabIndex={0}
+      >
         {activeTab === "scoreboard" &&
           (activeMatch ? (
             <ScoreboardPanel match={activeMatch} />
+          ) : isMatchLoading ? (
+            <Card aria-label="Loading scoreboard">
+              <CardContent className="space-y-4 p-6">
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="space-y-2">
+                    <Skeleton className="h-3 w-20" />
+                    <Skeleton className="h-10 w-44" />
+                  </div>
+                  <div className="flex gap-3">
+                    <Skeleton className="h-14 w-20 rounded-lg" />
+                    <Skeleton className="h-14 w-20 rounded-lg" />
+                  </div>
+                </div>
+                <div className="grid gap-4 pt-2 lg:grid-cols-2">
+                  <Skeleton className="h-44 w-full rounded-xl" />
+                  <Skeleton className="h-44 w-full rounded-xl" />
+                </div>
+              </CardContent>
+            </Card>
+          ) : matchError ? (
+            <ErrorState
+              title="Scoreboard unavailable"
+              message={matchError}
+              onRetry={fetchMatchData}
+            />
           ) : (
             <EmptyState
               icon={Radio}
               title="Scoreboard unavailable"
-              description="Connect the backend API to display live scores, batters, bowlers, and run-rate charts for this match."
+              description="No scoreboard data was returned for this match."
             />
           ))}
 

@@ -19,6 +19,23 @@ const statusMeta: Record<
   abandoned: { label: "Abandoned", variant: "danger" },
 };
 
+function getCurrentCycleInnings(innings: InningsScore[]): InningsScore[] {
+  if (innings.length <= 2) {
+    return innings;
+  }
+  const sorted = [...innings].sort((a, b) => a.inningsNumber - b.inningsNumber);
+  const latest = sorted[sorted.length - 1];
+  // In looping showcase matches (odd = 1st innings of a new match, even = chase),
+  // only pair the current cycle so a completed prior match's score isn't shown beside the new one.
+  if (latest.inningsNumber % 2 === 1) {
+    return [latest];
+  }
+  const previous = sorted.find(
+    (item) => item.inningsNumber === latest.inningsNumber - 1
+  );
+  return previous ? [previous, latest] : [latest];
+}
+
 function findTeamInnings(
   innings: InningsScore[],
   teamId: string
@@ -28,8 +45,9 @@ function findTeamInnings(
 
 export function MatchCard({ match }: MatchCardProps) {
   const status = statusMeta[match.status];
-  const homeInnings = findTeamInnings(match.innings, match.homeTeam.id);
-  const awayInnings = findTeamInnings(match.innings, match.awayTeam.id);
+  const cycleInnings = getCurrentCycleInnings(match.innings);
+  const homeInnings = findTeamInnings(cycleInnings, match.homeTeam.id);
+  const awayInnings = findTeamInnings(cycleInnings, match.awayTeam.id);
 
   return (
     <Link

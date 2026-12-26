@@ -13,6 +13,8 @@ import { defaultMatchEventBus, type MatchEventBus } from "./pubsub";
 
 export const MAX_WS_BUFFERED_BYTES = 1_048_576; // 1 MiB backpressure ceiling
 export const MAX_REPLAY_LIVE_BUFFER = 500;
+export const DEFAULT_REPLAY_BATCH_SIZE = 500;
+export const MAX_REPLAY_TOTAL_BALLS = 5_000;
 
 export interface TrackedMatchSocket extends WebSocket {
   isAlive?: boolean;
@@ -27,6 +29,8 @@ export type MissedBallsFetcher = (
 export interface MatchConnectionDependencies {
   eventBus?: MatchEventBus;
   fetchMissedBalls?: MissedBallsFetcher;
+  replayBatchSize?: number;
+  maxReplayBalls?: number;
 }
 
 const matchClients = new Map<string, Set<TrackedMatchSocket>>();
@@ -98,6 +102,14 @@ export function handleMatchConnection(
 ): void {
   const eventBus = deps.eventBus ?? defaultMatchEventBus;
   const fetchMissedBalls = deps.fetchMissedBalls;
+  const replayBatchSize = Math.max(
+    1,
+    deps.replayBatchSize ?? DEFAULT_REPLAY_BATCH_SIZE
+  );
+  const maxReplayBalls = Math.max(
+    replayBatchSize,
+    deps.maxReplayBalls ?? MAX_REPLAY_TOTAL_BALLS
+  );
 
   socket.isAlive = true;
   socket.matchId = context.matchId;
@@ -117,7 +129,8 @@ export function handleMatchConnection(
     if (event.type === "ball") {
       if (isReplaying) {
         if (liveBallBuffer.length >= MAX_REPLAY_LIVE_BUFFER) {
-          socket.send(
+          safeSend(
+            socket,
             serializeWsEvent({
               type: "error",
               code: "REPLAY_OVERFLOW",
@@ -182,19 +195,55 @@ export function handleMatchConnection(
 
   void (async () => {
     try {
-      const missed = await fetchMissedBalls(context.matchId, context.since);
-      if (closed || socket.readyState !== WebSocket.OPEN) return;
+      // Paginate through bounded replay batches so large gaps never clip silently
+      // and never issue unbounded DB queries.
+      let cursor = context.since;
+      let totalReplayed = 0;
 
-      const sortedMissed = [...missed].sort((a, b) => a.seq - b.seq);
-      for (const ball of sortedMissed) {
-        if (ball.seq <= context.since || replaySeenSeqs.has(ball.seq)) {
-          continue;
+      while (!closed && socket.readyState === WebSocket.OPEN) {
+        const missed = await fetchMissedBalls(context.matchId, cursor);
+        if (closed || socket.readyState !== WebSocket.OPEN) return;
+        if (missed.length === 0) {
+          break;
         }
-        replaySeenSeqs.add(ball.seq);
-        if (ball.seq > highWatermark) {
-          highWatermark = ball.seq;
+
+        const sortedMissed = [...missed].sort((a, b) => a.seq - b.seq);
+        let advanced = false;
+
+        for (const ball of sortedMissed) {
+          if (ball.seq <= cursor || replaySeenSeqs.has(ball.seq)) {
+            continue;
+          }
+          replaySeenSeqs.add(ball.seq);
+          cursor = ball.seq;
+          advanced = true;
+          if (ball.seq > highWatermark) {
+            highWatermark = ball.seq;
+          }
+          if (!safeSend(socket, serializeWsEvent(ball))) {
+            return;
+          }
+          totalReplayed += 1;
+          if (totalReplayed >= maxReplayBalls) {
+            break;
+          }
         }
-        if (!safeSend(socket, serializeWsEvent(ball))) {
+
+        if (!advanced || missed.length < replayBatchSize) {
+          break;
+        }
+
+        if (totalReplayed >= maxReplayBalls) {
+          safeSend(
+            socket,
+            serializeWsEvent({
+              type: "error",
+              code: "REPLAY_LIMIT_EXCEEDED",
+              message:
+                "Too many missed deliveries for a single replay session; reconnect to continue catching up",
+            })
+          );
+          socket.close(WS_CLOSE_CODES.INTERNAL_ERROR, "Replay limit exceeded");
           return;
         }
       }

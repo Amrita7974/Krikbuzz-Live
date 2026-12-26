@@ -26,7 +26,7 @@ export const TEAM_ROSTERS: Record<string, { batters: string[]; bowlers: string[]
       "T. Varma",
       "H. Pandya",
       "N. Dhir",
-      "T. David",
+      "W. Jacks",
       "M. Santner",
       "D. Chahar",
       "J. Bumrah",

@@ -49,7 +49,7 @@ export default function HomePage() {
     <div className="mx-auto max-w-7xl space-y-12 px-4 py-8 sm:px-6 sm:py-12 lg:px-8">
       <section className="rounded-2xl border border-border bg-surface px-6 py-10 sm:px-10 sm:py-14">
         <div className="max-w-2xl">
-          <Badge variant="accent">Frontend Foundation Ready</Badge>
+          <Badge variant="accent">Live Cricket Platform</Badge>
           <h1 className="mt-4 text-3xl font-bold tracking-tight text-text-primary sm:text-4xl lg:text-5xl">
             Every ball, insight, and prediction — live.
           </h1>
@@ -83,11 +83,11 @@ export default function HomePage() {
             id="features-heading"
             className="text-xl font-bold tracking-tight text-text-primary"
           >
-            Platform Architecture
+            Match Experience
           </h2>
           <p className="mt-0.5 text-sm text-text-secondary">
-            Modular frontend services prepared to connect to the Express.js and
-            native WebSocket backend.
+            Live scoring, real-time WebSocket commentary, fan predictions, chat,
+            and grounded match intelligence.
           </p>
         </div>
 

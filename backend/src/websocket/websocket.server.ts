@@ -81,6 +81,8 @@ export function createWebSocketServer(
     handleMatchConnection(socket, result.value, {
       eventBus: options.eventBus,
       fetchMissedBalls: options.fetchMissedBalls,
+      replayBatchSize: options.replayBatchSize,
+      maxReplayBalls: options.maxReplayBalls,
     });
   });
 

@@ -9,6 +9,7 @@ import {
   createServiceUnavailableError,
 } from "../utils/errors";
 import type { ApiErrorResponse } from "../utils/response";
+import { formatSafeError } from "../utils/redact";
 
 function formatZodIssues(error: ZodError): Record<string, string[]> {
   const details: Record<string, string[]> = {};
@@ -67,10 +68,6 @@ function mapPrismaError(err: unknown): AppError | null {
   }
 }
 
-function redactSensitiveText(text: string): string {
-  return text.replace(/postgres(?:ql)?:\/\/[^\s"'`]+/gi, "[REDACTED_DATABASE_URL]");
-}
-
 export function errorMiddleware(
   err: unknown,
   _req: Request,
@@ -123,9 +120,11 @@ export function errorMiddleware(
   }
 
   if (env.NODE_ENV !== "test") {
-    const safeLog =
-      err instanceof Error ? redactSensitiveText(err.message) : "Unknown error";
-    console.error("[ERROR]", err instanceof Error ? err.name : "Error", safeLog);
+    console.error(
+      "[ERROR]",
+      err instanceof Error ? err.name : "Error",
+      formatSafeError(err)
+    );
   }
 
   // Never expose stack traces or raw database details to HTTP clients.

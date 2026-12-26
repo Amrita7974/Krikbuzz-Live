@@ -239,7 +239,19 @@ function toPlayerId(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
-export function deriveInningsCards(deliveries: ScoringDeliveryRecord[]): {
+export interface DeriveInningsCardsOptions {
+  inningsCompleted?: boolean;
+  striker?: string | null;
+  nonStriker?: string | null;
+  currentBowler?: string | null;
+  priorLegalBalls?: number;
+  useLastDeliveryOver?: boolean;
+}
+
+export function deriveInningsCards(
+  deliveries: ScoringDeliveryRecord[],
+  options?: DeriveInningsCardsOptions
+): {
   batting: BatterStatsDto[];
   bowling: BowlerStatsDto[];
   currentOverBalls: string[];
@@ -299,7 +311,7 @@ export function deriveInningsCards(deliveries: ScoringDeliveryRecord[]): {
   let lastBowler: string | null = null;
   let lastStriker: string | null = null;
   let lastNonStriker: string | null = null;
-  let cumulativeLegalBalls = 0;
+  let cumulativeLegalBalls = Math.max(0, options?.priorLegalBalls ?? 0);
 
   for (const d of deliveries) {
     const batter = ensureBatter(d.batter);
@@ -368,9 +380,57 @@ export function deriveInningsCards(deliveries: ScoringDeliveryRecord[]): {
     overEntry.bowlerRunsByOver.set(d.bowler, br);
 
     lastOverNumber = d.overNumber;
-    lastBowler = d.bowler;
-    lastStriker = d.batter;
-    lastNonStriker = d.nonStriker;
+
+    // Derive post-delivery active striker, non-striker, and bowler using cricket laws.
+    let nextStriker: string | null = d.batter;
+    let nextNonStriker: string | null = d.nonStriker;
+    let nextBowler: string | null = d.bowler;
+
+    const runningRuns =
+      d.deliveryType === DeliveryType.WIDE
+        ? Math.max(0, d.extraRuns - 1)
+        : d.deliveryType === DeliveryType.NO_BALL
+          ? d.runs
+          : d.runs + d.extraRuns;
+
+    if (runningRuns % 2 === 1) {
+      [nextStriker, nextNonStriker] = [nextNonStriker, nextStriker];
+    }
+
+    if (d.wickets > 0) {
+      const dismissed = d.wicketPlayer ?? d.batter;
+      if (dismissed === nextStriker) {
+        nextStriker = null;
+      } else if (dismissed === nextNonStriker) {
+        nextNonStriker = null;
+      }
+    }
+
+    if (d.isLegal && cumulativeLegalBalls % BALLS_PER_OVER === 0) {
+      [nextStriker, nextNonStriker] = [nextNonStriker, nextStriker];
+      // Over finished: the bowler who bowled this over is no longer the active bowler.
+      nextBowler = null;
+    }
+
+    lastBowler = nextBowler;
+    lastStriker = nextStriker;
+    lastNonStriker = nextNonStriker;
+  }
+
+  if (options?.inningsCompleted) {
+    lastStriker = null;
+    lastNonStriker = null;
+    lastBowler = null;
+  } else if (options) {
+    if (options.striker !== undefined) {
+      lastStriker = options.striker;
+    }
+    if (options.nonStriker !== undefined) {
+      lastNonStriker = options.nonStriker;
+    }
+    if (options.currentBowler !== undefined) {
+      lastBowler = options.currentBowler;
+    }
   }
 
   // Maiden overs: bowler completed 6 legal balls in an over conceding 0 runs.
@@ -386,9 +446,11 @@ export function deriveInningsCards(deliveries: ScoringDeliveryRecord[]): {
   const activeOverNumber =
     deliveries.length === 0
       ? 1
-      : cumulativeLegalBalls > 0 && cumulativeLegalBalls % BALLS_PER_OVER === 0
+      : options?.useLastDeliveryOver
         ? lastOverNumber
-        : Math.floor(cumulativeLegalBalls / BALLS_PER_OVER) + 1;
+        : cumulativeLegalBalls > 0 && cumulativeLegalBalls % BALLS_PER_OVER === 0
+          ? lastOverNumber
+          : Math.floor(cumulativeLegalBalls / BALLS_PER_OVER) + 1;
 
   const currentOverBalls = deliveries
     .filter((d) => d.overNumber === activeOverNumber)
@@ -418,7 +480,7 @@ export function deriveInningsCards(deliveries: ScoringDeliveryRecord[]): {
     fours: b.fours,
     sixes: b.sixes,
     strikeRate: b.balls > 0 ? Math.round(((b.runs * 100) / b.balls) * 10) / 10 : 0,
-    isOnStrike: !b.isOut && b.name === lastStriker,
+    isOnStrike: !b.isOut && lastStriker !== null && b.name === lastStriker,
     isOut: b.isOut,
     ...(b.dismissalText ? { dismissalText: b.dismissalText } : {}),
   }));
@@ -431,7 +493,7 @@ export function deriveInningsCards(deliveries: ScoringDeliveryRecord[]): {
     runs: bw.runs,
     wickets: bw.wickets,
     economy: calculateRunRate(bw.runs, bw.legalBalls),
-    isCurrent: bw.name === lastBowler,
+    isCurrent: lastBowler !== null && bw.name === lastBowler,
   }));
 
   return {

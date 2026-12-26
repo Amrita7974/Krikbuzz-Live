@@ -1,9 +1,29 @@
+import { performance } from "node:perf_hooks";
 import type { CommitDeliveryResult } from "../repositories/match.repository";
 import { formatSafeError } from "../utils/redact";
 import { LocalOnlyLease, type SimulatorLease } from "./distributed-lease";
 
-export const DEFAULT_SIMULATOR_INTERVAL_MS = 3_000;
+export const DEFAULT_SIMULATOR_INTERVAL_MS = 2_800;
 export const MAX_SIMULATOR_BACKOFF_MS = 30_000;
+export const SLOW_TICK_THRESHOLD_MS = 1_000;
+export const TARGET_MAX_INTER_COMMIT_MS = 3_000;
+
+export interface SimulatorTickMetrics {
+  matchId: string;
+  event: "tick_ok" | "tick_error";
+  seq?: number;
+  intervalMs: number;
+  tickDurationMs: number;
+  dbCommitMs?: number | null;
+  dbLockMs?: number | null;
+  dbCacheHit?: boolean;
+  interCommitMs: number | null;
+  withinTarget?: boolean | null;
+  nextDelayMs: number;
+  consecutiveFailures: number;
+  errorName?: string;
+  errorCode?: string;
+}
 
 export interface BallSimulatorOptions {
   matchId: string;
@@ -11,9 +31,45 @@ export interface BallSimulatorOptions {
   maxBackoffMs?: number;
   lease?: SimulatorLease;
   standbyRetryMs?: number;
+  nowFn?: () => number;
   tickFn: (matchId: string) => Promise<CommitDeliveryResult>;
   onError?: (error: unknown, nextDelayMs: number) => void;
   onOwnershipLost?: (matchId: string) => void;
+  onTickMetrics?: (metrics: SimulatorTickMetrics) => void;
+}
+
+function getSafeErrorCode(error: unknown): string | undefined {
+  if (typeof error === "object" && error !== null && "code" in error) {
+    const code = (error as { code?: unknown }).code;
+    if (typeof code === "string" && /^[A-Za-z0-9_.-]{1,40}$/.test(code)) {
+      return code;
+    }
+  }
+  return undefined;
+}
+
+export function isSlowTickMetrics(metrics: SimulatorTickMetrics): boolean {
+  return (
+    metrics.tickDurationMs > SLOW_TICK_THRESHOLD_MS ||
+    (metrics.interCommitMs !== null &&
+      metrics.interCommitMs > TARGET_MAX_INTER_COMMIT_MS)
+  );
+}
+
+/**
+ * Default structured tick-metrics logger for live servers.
+ * Emits one compact JSON line for normal `tick_ok` ticks; slow ticks and errors
+ * are already emitted via console.warn inside BallSimulator to avoid duplicates.
+ */
+export function createSimulatorMetricsLogger(
+  logFn: (tag: string, jsonPayload: string) => void = console.log
+): (metrics: SimulatorTickMetrics) => void {
+  return (metrics) => {
+    if (metrics.event === "tick_error" || isSlowTickMetrics(metrics)) {
+      return;
+    }
+    logFn("[SIM_TIMING]", JSON.stringify(metrics));
+  };
 }
 
 /**
@@ -35,9 +91,11 @@ export class BallSimulator {
   private readonly maxBackoffMs: number;
   private readonly lease: SimulatorLease;
   private readonly standbyRetryMs: number;
+  private readonly nowFn: () => number;
   private readonly tickFn: (matchId: string) => Promise<CommitDeliveryResult>;
   private readonly onError?: (error: unknown, nextDelayMs: number) => void;
   private readonly onOwnershipLost?: (matchId: string) => void;
+  private readonly onTickMetrics?: (metrics: SimulatorTickMetrics) => void;
 
   private running = false;
   private isLeader = false;
@@ -46,6 +104,8 @@ export class BallSimulator {
   private standbyTimer: NodeJS.Timeout | null = null;
   private inFlight: Promise<void> | null = null;
   private consecutiveFailures = 0;
+  private nextTickTargetMs: number | null = null;
+  private lastCommitFinishedMs: number | null = null;
 
   constructor(options: BallSimulatorOptions) {
     this.matchId = options.matchId;
@@ -55,9 +115,11 @@ export class BallSimulator {
     this.standbyRetryMs =
       options.standbyRetryMs ??
       Math.max(500, Math.min(this.intervalMs, Math.floor(this.lease.ttlMs / 2)));
+    this.nowFn = options.nowFn ?? (() => performance.now());
     this.tickFn = options.tickFn;
     this.onError = options.onError;
     this.onOwnershipLost = options.onOwnershipLost;
+    this.onTickMetrics = options.onTickMetrics;
   }
 
   getMatchId(): string {
@@ -144,6 +206,7 @@ export class BallSimulator {
 
     this.isLeader = true;
     this.consecutiveFailures = 0;
+    this.nextTickTargetMs = this.nowFn() + this.intervalMs;
     this.startRenewalLoop();
     this.scheduleNextTick(this.intervalMs);
   }
@@ -167,6 +230,7 @@ export class BallSimulator {
   private handleOwnershipLost(): void {
     if (!this.isLeader) return;
     this.isLeader = false;
+    this.nextTickTargetMs = null;
     this.clearTimers();
     this.onOwnershipLost?.(this.matchId);
     this.scheduleStandbyRetry();
@@ -196,12 +260,47 @@ export class BallSimulator {
       return;
     }
 
-    const startedAt = Date.now();
+    const startedAt = this.nowFn();
     try {
       const result = await this.tickFn(this.matchId);
+      const finishedAt = this.nowFn();
+      const tickDurationMs = Math.round(finishedAt - startedAt);
+      const interCommitMs =
+        this.lastCommitFinishedMs === null
+          ? null
+          : Math.round(finishedAt - this.lastCommitFinishedMs);
+      this.lastCommitFinishedMs = finishedAt;
       this.consecutiveFailures = 0;
+
+      const dbCommitMs = result.dbMetrics?.txMs ?? null;
+      const dbLockMs = result.dbMetrics?.lockMs ?? null;
+      const dbCacheHit = result.dbMetrics?.cacheHit;
+      const withinTarget =
+        interCommitMs === null
+          ? null
+          : interCommitMs <= TARGET_MAX_INTER_COMMIT_MS;
+
       if (result.matchCompleted) {
+        const completedMetrics: SimulatorTickMetrics = {
+          matchId: this.matchId,
+          event: "tick_ok",
+          seq: result.ballEvent.seq,
+          intervalMs: this.intervalMs,
+          tickDurationMs,
+          ...(dbCommitMs !== null ? { dbCommitMs } : {}),
+          ...(dbLockMs !== null ? { dbLockMs } : {}),
+          ...(dbCacheHit !== undefined ? { dbCacheHit } : {}),
+          interCommitMs,
+          withinTarget,
+          nextDelayMs: 0,
+          consecutiveFailures: 0,
+        };
+        this.onTickMetrics?.(completedMetrics);
+        if (isSlowTickMetrics(completedMetrics)) {
+          console.warn("[SIM_TIMING]", JSON.stringify(completedMetrics));
+        }
         this.running = false;
+        this.nextTickTargetMs = null;
         this.clearTimers();
         if (this.isLeader) {
           this.isLeader = false;
@@ -209,16 +308,72 @@ export class BallSimulator {
         }
         return;
       }
-      // Subtract commit duration so normal ticks hold the configured interval cadence.
-      const elapsedMs = Date.now() - startedAt;
-      const nextDelayMs = Math.max(0, this.intervalMs - elapsedMs);
+
+      // Advance a monotonic target schedule so timer jitter and DB commit latency
+      // do not drift away from the configured intervalMs (default 2800ms), while
+      // clamping stalled ticks so we never burst-fire catch-up deliveries.
+      const baseTarget = this.nextTickTargetMs ?? startedAt;
+      const candidateTarget = baseTarget + this.intervalMs;
+      let nextDelayMs: number;
+      if (candidateTarget <= finishedAt) {
+        this.nextTickTargetMs = finishedAt;
+        nextDelayMs = 0;
+      } else {
+        this.nextTickTargetMs = candidateTarget;
+        nextDelayMs = Math.max(0, Math.round(candidateTarget - finishedAt));
+      }
+
+      const metrics: SimulatorTickMetrics = {
+        matchId: this.matchId,
+        event: "tick_ok",
+        seq: result.ballEvent.seq,
+        intervalMs: this.intervalMs,
+        tickDurationMs,
+        ...(dbCommitMs !== null ? { dbCommitMs } : {}),
+        ...(dbLockMs !== null ? { dbLockMs } : {}),
+        ...(dbCacheHit !== undefined ? { dbCacheHit } : {}),
+        interCommitMs,
+        withinTarget,
+        nextDelayMs,
+        consecutiveFailures: 0,
+      };
+      this.onTickMetrics?.(metrics);
+
+      if (isSlowTickMetrics(metrics)) {
+        console.warn("[SIM_TIMING]", JSON.stringify(metrics));
+      }
+
       this.scheduleNextTick(nextDelayMs);
     } catch (error) {
+      const failedAt = this.nowFn();
+      const tickDurationMs = Math.round(failedAt - startedAt);
       this.consecutiveFailures += 1;
       const nextDelayMs = this.computeBackoffDelay();
+      this.nextTickTargetMs = failedAt + nextDelayMs;
+
+      const metrics: SimulatorTickMetrics = {
+        matchId: this.matchId,
+        event: "tick_error",
+        intervalMs: this.intervalMs,
+        tickDurationMs,
+        interCommitMs:
+          this.lastCommitFinishedMs === null
+            ? null
+            : Math.round(failedAt - this.lastCommitFinishedMs),
+        nextDelayMs,
+        consecutiveFailures: this.consecutiveFailures,
+        errorName: error instanceof Error ? error.name : "Error",
+        errorCode: getSafeErrorCode(error),
+      };
+      this.onTickMetrics?.(metrics);
+
       if (this.onError) {
         this.onError(error, nextDelayMs);
       } else {
+        console.warn(
+          "[SIM_TIMING]",
+          JSON.stringify({ ...metrics, message: formatSafeError(error) })
+        );
         console.error(
           `[SIMULATOR:${this.matchId}] Tick failed (retry in ${nextDelayMs}ms):`,
           formatSafeError(error)
@@ -235,13 +390,16 @@ export class SimulatorManager {
   private readonly simulators = new Map<string, BallSimulator>();
   private tickFn: (matchId: string) => Promise<CommitDeliveryResult>;
   private leaseFactory?: (matchId: string) => SimulatorLease;
+  private onTickMetrics?: (metrics: SimulatorTickMetrics) => void;
 
   constructor(
     tickFn: (matchId: string) => Promise<CommitDeliveryResult>,
-    leaseFactory?: (matchId: string) => SimulatorLease
+    leaseFactory?: (matchId: string) => SimulatorLease,
+    onTickMetrics?: (metrics: SimulatorTickMetrics) => void
   ) {
     this.tickFn = tickFn;
     this.leaseFactory = leaseFactory;
+    this.onTickMetrics = onTickMetrics;
   }
 
   setTickFn(fn: (matchId: string) => Promise<CommitDeliveryResult>): void {
@@ -250,6 +408,10 @@ export class SimulatorManager {
 
   setLeaseFactory(factory: (matchId: string) => SimulatorLease): void {
     this.leaseFactory = factory;
+  }
+
+  setOnTickMetrics(cb?: (metrics: SimulatorTickMetrics) => void): void {
+    this.onTickMetrics = cb;
   }
 
   isRunning(matchId: string): boolean {
@@ -274,6 +436,7 @@ export class SimulatorManager {
       intervalMs,
       lease: this.leaseFactory?.(matchId),
       tickFn: this.tickFn,
+      onTickMetrics: this.onTickMetrics,
     });
     this.simulators.set(matchId, simulator);
     simulator.start();

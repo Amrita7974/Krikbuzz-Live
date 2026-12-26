@@ -195,7 +195,7 @@ export function ScoreboardPanel({ match }: ScoreboardPanelProps) {
                 <tbody className="divide-y divide-border">
                   {match.bowling.map((bowler) => (
                     <tr key={bowler.playerId} className="hover:bg-surface-elevated/40">
-                      <td className="px-5 py-3 font-medium text-text-primary">
+                      <td className="whitespace-nowrap px-5 py-3 font-medium text-text-primary">
                         {bowler.name}
                         {bowler.isCurrent ? " *" : ""}
                       </td>

@@ -1,7 +1,17 @@
 import { prisma } from "../config/database";
 import type { Prisma } from "../generated/prisma/client";
 import { DeliveryType, InningsStatus } from "../generated/prisma/enums";
-import type { MatchGroundingContext } from "../ai/ask-match.service";
+import type {
+  GroundedInningsStats,
+  GroundedWicketEvent,
+  MatchGroundingContext,
+} from "../ai/ask-match.service";
+
+export const MAX_GROUNDED_INNINGS = 4;
+export const MAX_GROUNDED_INNINGS_SUMMARIES = 20;
+export const MAX_GROUNDED_DELIVERIES_FETCH = 600;
+export const MAX_GROUNDED_DELIVERIES_LOG = 320;
+export const MAX_GROUNDED_NOTABLE_DELIVERIES = 150;
 import type {
   InningsSummaryGrounding,
   TopBattingFact,
@@ -236,6 +246,354 @@ function formatOverBall(overNumber: number, ballNumber: number): string {
   return `${Math.max(0, overNumber - 1)}.${ballNumber}`;
 }
 
+interface GroundingInningsRow {
+  id: string;
+  inningsNumber: number;
+  battingTeam: string;
+  bowlingTeam: string;
+  totalRuns: number;
+  wickets: number;
+  legalBalls: number;
+  extras: number;
+  target: number | null;
+  status: InningsStatus;
+}
+
+interface GroundingDeliveryRow extends ScoringDeliveryRecord {
+  inningsId: string;
+}
+
+interface GroundingMatchRow {
+  id: string;
+  title: string;
+  seriesName: string | null;
+  format: string;
+  status: string;
+  venue: string | null;
+  homeTeamName: string;
+  awayTeamName: string;
+  oversPerInnings: number;
+  currentInnings: number;
+  currentOver: number;
+  currentBall: number;
+  latestSeq: number;
+  tossNote: string | null;
+  statusNote: string | null;
+}
+
+function formatCompactDeliveryLine(
+  inningsNumber: number,
+  d: ScoringDeliveryRecord
+): string {
+  const overBall = formatOverBall(d.overNumber, d.ballNumber);
+  const runPart =
+    d.deliveryType === DeliveryType.NORMAL
+      ? `${d.runs}`
+      : d.deliveryType === DeliveryType.WIDE
+        ? `+${d.extraRuns}wd`
+        : d.deliveryType === DeliveryType.NO_BALL
+          ? `${d.runs}+${d.extraRuns}nb`
+          : d.deliveryType === DeliveryType.BYE
+            ? `+${d.extraRuns}b`
+            : d.deliveryType === DeliveryType.LEG_BYE
+              ? `+${d.extraRuns}lb`
+              : `+${d.extraRuns}p`;
+  const wicketPart =
+    d.wickets > 0
+      ? ` W(${d.dismissalType ?? "out"}:${d.wicketPlayer ?? d.batter})`
+      : "";
+  return `I${inningsNumber} ${overBall} #${d.seq} ${d.batter} vs ${d.bowler}: ${runPart}${wicketPart}`;
+}
+
+function buildGroundedInningsStats(
+  innings: GroundingInningsRow,
+  deliveries: ScoringDeliveryRecord[]
+): GroundedInningsStats {
+  const cards = deriveInningsCards(deliveries, {
+    inningsCompleted: innings.status === InningsStatus.COMPLETED,
+  });
+
+  let totalFours = 0;
+  let totalSixes = 0;
+  let totalWides = 0;
+  let totalNoBalls = 0;
+  let totalByes = 0;
+  let totalLegByes = 0;
+  let totalWickets = 0;
+  const legalBallsPerOver = new Map<number, number>();
+  const wickets: GroundedWicketEvent[] = [];
+
+  for (const d of deliveries) {
+    if (
+      d.deliveryType === DeliveryType.NORMAL ||
+      d.deliveryType === DeliveryType.NO_BALL
+    ) {
+      if (d.runs === 4) totalFours += 1;
+      if (d.runs === 6) totalSixes += 1;
+    }
+    if (d.deliveryType === DeliveryType.WIDE) totalWides += 1;
+    if (d.deliveryType === DeliveryType.NO_BALL) totalNoBalls += 1;
+    if (d.deliveryType === DeliveryType.BYE) totalByes += 1;
+    if (d.deliveryType === DeliveryType.LEG_BYE) totalLegByes += 1;
+    totalWickets += d.wickets;
+    if (d.wickets > 0) {
+      wickets.push({
+        seq: d.seq,
+        overBall: formatOverBall(d.overNumber, d.ballNumber),
+        wicketPlayer: d.wicketPlayer ?? d.batter,
+        bowler: d.bowler,
+        dismissalType: d.dismissalType ?? "out",
+      });
+    }
+    if (d.isLegal) {
+      legalBallsPerOver.set(
+        d.overNumber,
+        (legalBallsPerOver.get(d.overNumber) ?? 0) + 1
+      );
+    }
+  }
+
+  const overTotals = cards.oversTimeline.map((o) => {
+    const legalCount = legalBallsPerOver.get(o.over) ?? 0;
+    return {
+      overNumber: o.over,
+      runs: o.runs,
+      wickets: o.wickets,
+      legalBalls: legalCount,
+      completed: legalCount >= BALLS_PER_OVER,
+    };
+  });
+
+  const lastCompleted = [...overTotals]
+    .filter((o) => o.completed)
+    .sort((a, b) => b.overNumber - a.overNumber)[0];
+
+  const latest = deliveries[deliveries.length - 1];
+
+  return {
+    inningsNumber: innings.inningsNumber,
+    battingTeam: innings.battingTeam,
+    bowlingTeam: innings.bowlingTeam,
+    status: innings.status,
+    batting: cards.batting.map((b) => ({
+      name: b.name,
+      runs: b.runs,
+      balls: b.balls,
+      fours: b.fours,
+      sixes: b.sixes,
+      strikeRate: b.strikeRate,
+      isOnStrike: Boolean(b.isOnStrike),
+      isOut: Boolean(b.isOut),
+      ...(b.dismissalText ? { dismissalText: b.dismissalText } : {}),
+    })),
+    bowling: cards.bowling.map((bw) => ({
+      name: bw.name,
+      overs: bw.overs,
+      maidens: bw.maidens,
+      runs: bw.runs,
+      wickets: bw.wickets,
+      economy: bw.economy,
+      isCurrent: Boolean(bw.isCurrent),
+    })),
+    aggregates: {
+      totalDeliveries: deliveries.length,
+      totalFours,
+      totalSixes,
+      totalWides,
+      totalNoBalls,
+      totalByes,
+      totalLegByes,
+      totalWickets,
+    },
+    overTotals,
+    wickets,
+    lastCompletedOver: lastCompleted
+      ? {
+          overNumber: lastCompleted.overNumber,
+          runs: lastCompleted.runs,
+          wickets: lastCompleted.wickets,
+        }
+      : null,
+    latestDelivery: latest
+      ? {
+          seq: latest.seq,
+          overBall: formatOverBall(latest.overNumber, latest.ballNumber),
+          batter: latest.batter,
+          bowler: latest.bowler,
+          runs: latest.runs,
+          extraRuns: latest.extraRuns,
+          wickets: latest.wickets,
+          deliveryType: latest.deliveryType,
+          isLegal: latest.isLegal,
+          wicketPlayer: latest.wicketPlayer ?? null,
+          dismissalType: latest.dismissalType ?? null,
+        }
+      : null,
+  };
+}
+
+export function buildMatchGroundingContextFromData(input: {
+  match: GroundingMatchRow;
+  innings: GroundingInningsRow[];
+  totalInningsCount: number;
+  groundedInnings: GroundingInningsRow[];
+  deliveries: GroundingDeliveryRow[];
+  matchAggregates: {
+    totalDeliveries: number;
+    totalFours: number;
+    totalSixes: number;
+    totalWickets: number;
+  };
+  fetchedTruncated?: boolean;
+}): MatchGroundingContext {
+  const { match, innings, totalInningsCount, groundedInnings, deliveries } =
+    input;
+
+  const activeInnings =
+    groundedInnings.find((inn) => inn.inningsNumber === match.currentInnings) ??
+    groundedInnings[groundedInnings.length - 1] ??
+    innings.find((inn) => inn.inningsNumber === match.currentInnings) ??
+    innings[innings.length - 1];
+
+  const inningsNumberById = new Map<string, number>();
+  for (const inn of groundedInnings) {
+    inningsNumberById.set(inn.id, inn.inningsNumber);
+  }
+
+  const deliveriesByInningsId = new Map<string, ScoringDeliveryRecord[]>();
+  const orderedDeliveries = [...deliveries].sort((a, b) => a.seq - b.seq);
+  for (const d of orderedDeliveries) {
+    const bucket = deliveriesByInningsId.get(d.inningsId);
+    if (bucket) {
+      bucket.push(d);
+    } else {
+      deliveriesByInningsId.set(d.inningsId, [d]);
+    }
+  }
+
+  const activeDeliveries = activeInnings
+    ? (deliveriesByInningsId.get(activeInnings.id) ?? [])
+    : [];
+  const activeStats = activeInnings
+    ? buildGroundedInningsStats(activeInnings, activeDeliveries)
+    : null;
+
+  const earlierInningsStats = groundedInnings
+    .filter((inn) => !activeInnings || inn.id !== activeInnings.id)
+    .sort((a, b) => a.inningsNumber - b.inningsNumber)
+    .map((inn) =>
+      buildGroundedInningsStats(inn, deliveriesByInningsId.get(inn.id) ?? [])
+    );
+
+  const notableAll: string[] = [];
+  const timelineAll: string[] = [];
+  for (const d of orderedDeliveries) {
+    const inningsNumber = inningsNumberById.get(d.inningsId) ?? 0;
+    const line = formatCompactDeliveryLine(inningsNumber, d);
+    timelineAll.push(line);
+    const isBoundary =
+      (d.deliveryType === DeliveryType.NORMAL ||
+        d.deliveryType === DeliveryType.NO_BALL) &&
+      (d.runs === 4 || d.runs === 6);
+    if (d.wickets > 0 || isBoundary) {
+      notableAll.push(line);
+    }
+  }
+
+  const deliveriesTimeline = timelineAll.slice(-MAX_GROUNDED_DELIVERIES_LOG);
+  const notableDeliveries = notableAll.slice(-MAX_GROUNDED_NOTABLE_DELIVERIES);
+  const omittedEarlierInnings = Math.max(
+    0,
+    totalInningsCount - groundedInnings.length
+  );
+  const omittedDeliveries = Math.max(
+    0,
+    input.matchAggregates.totalDeliveries - deliveriesTimeline.length
+  );
+  const historyTruncated =
+    Boolean(input.fetchedTruncated) ||
+    omittedEarlierInnings > 0 ||
+    omittedDeliveries > 0 ||
+    notableAll.length > MAX_GROUNDED_NOTABLE_DELIVERIES;
+
+  return {
+    match: {
+      id: match.id,
+      title: match.title,
+      seriesName: match.seriesName,
+      format: match.format,
+      status: match.status,
+      venue: match.venue,
+      homeTeam: match.homeTeamName,
+      awayTeam: match.awayTeamName,
+      oversPerInnings: match.oversPerInnings,
+      currentInnings: match.currentInnings,
+      currentOver: match.currentOver,
+      currentBall: match.currentBall,
+      latestSeq: match.latestSeq,
+      tossNote: match.tossNote,
+      statusNote: match.statusNote,
+    },
+    innings: innings.map((inn) => {
+      const overs = getOversFromLegalBalls(inn.legalBalls);
+      return {
+        inningsNumber: inn.inningsNumber,
+        battingTeam: inn.battingTeam,
+        bowlingTeam: inn.bowlingTeam,
+        totalRuns: inn.totalRuns,
+        wickets: inn.wickets,
+        legalBalls: inn.legalBalls,
+        oversDisplay: overs.display,
+        runRate: calculateRunRate(inn.totalRuns, inn.legalBalls),
+        extras: inn.extras,
+        target: inn.target,
+        requiredRunRate: calculateRequiredRunRate(
+          inn.target,
+          inn.totalRuns,
+          inn.legalBalls,
+          match.oversPerInnings
+        ),
+        status: inn.status,
+      };
+    }),
+    currentInningsStats: activeStats
+      ? {
+          inningsNumber: activeStats.inningsNumber,
+          batting: activeStats.batting,
+          bowling: activeStats.bowling,
+          aggregates: activeStats.aggregates,
+          overTotals: activeStats.overTotals,
+          lastCompletedOver: activeStats.lastCompletedOver,
+          latestDelivery: activeStats.latestDelivery,
+          recentDeliveries: activeDeliveries.slice(-18).map((d) => ({
+            seq: d.seq,
+            overBall: formatOverBall(d.overNumber, d.ballNumber),
+            batter: d.batter,
+            bowler: d.bowler,
+            runs: d.runs,
+            extraRuns: d.extraRuns,
+            wickets: d.wickets,
+            deliveryType: d.deliveryType,
+            wicketPlayer: d.wicketPlayer ?? null,
+            dismissalType: d.dismissalType ?? null,
+          })),
+          wickets: activeStats.wickets,
+        }
+      : null,
+    earlierInningsStats,
+    notableDeliveries,
+    deliveriesTimeline,
+    truncation: {
+      groundedInningsCount: groundedInnings.length,
+      totalInningsCount,
+      omittedEarlierInnings,
+      omittedDeliveries,
+      historyTruncated,
+    },
+    matchAggregates: input.matchAggregates,
+  };
+}
+
 export function buildInningsSummaryGroundingFromDeliveries(
   innings: {
     id: string;
@@ -252,7 +610,9 @@ export function buildInningsSummaryGroundingFromDeliveries(
   },
   deliveries: ScoringDeliveryRecord[]
 ): InningsSummaryGrounding {
-  const cards = deriveInningsCards(deliveries);
+  const cards = deriveInningsCards(deliveries, {
+    inningsCompleted: innings.status === InningsStatus.COMPLETED,
+  });
   const overs = getOversFromLegalBalls(innings.legalBalls);
   const runRate = calculateRunRate(innings.totalRuns, innings.legalBalls);
 
@@ -502,7 +862,8 @@ export const prismaAiRepository: AiRepository = {
       where: { id: matchId },
       include: {
         innings: {
-          orderBy: { inningsNumber: "asc" },
+          orderBy: { inningsNumber: "desc" },
+          take: MAX_GROUNDED_INNINGS_SUMMARIES,
           select: {
             id: true,
             inningsNumber: true,
@@ -520,16 +881,30 @@ export const prismaAiRepository: AiRepository = {
     });
     if (!match) return null;
 
+    const inningsAsc = [...match.innings].sort(
+      (a, b) => a.inningsNumber - b.inningsNumber
+    );
     const activeInnings =
-      match.innings.find((inn) => inn.inningsNumber === match.currentInnings) ??
-      match.innings[match.innings.length - 1];
+      inningsAsc.find((inn) => inn.inningsNumber === match.currentInnings) ??
+      inningsAsc[inningsAsc.length - 1];
+    const earlierInnings = inningsAsc
+      .filter((inn) => !activeInnings || inn.id !== activeInnings.id)
+      .slice(-(MAX_GROUNDED_INNINGS - (activeInnings ? 1 : 0)));
+    const groundedInnings = [
+      ...earlierInnings,
+      ...(activeInnings ? [activeInnings] : []),
+    ].sort((a, b) => a.inningsNumber - b.inningsNumber);
+    const groundedInningsIds = groundedInnings.map((inn) => inn.id);
 
-    const [currentDeliveries, matchCounts] = await Promise.all([
-      activeInnings
+    const [totalInningsCount, rawDeliveries, matchCounts] = await Promise.all([
+      prisma.innings.count({ where: { matchId } }),
+      groundedInningsIds.length > 0
         ? prisma.delivery.findMany({
-            where: { inningsId: activeInnings.id },
-            orderBy: { seq: "asc" },
+            where: { inningsId: { in: groundedInningsIds } },
+            orderBy: { seq: "desc" },
+            take: MAX_GROUNDED_DELIVERIES_FETCH + 1,
             select: {
+              inningsId: true,
               seq: true,
               overNumber: true,
               ballNumber: true,
@@ -565,53 +940,11 @@ export const prismaAiRepository: AiRepository = {
       `,
     ]);
 
-    const cards = deriveInningsCards(currentDeliveries);
-    let totalFours = 0;
-    let totalSixes = 0;
-    let totalWides = 0;
-    let totalNoBalls = 0;
-    let totalByes = 0;
-    let totalLegByes = 0;
-    let totalWickets = 0;
-    const legalBallsPerOver = new Map<number, number>();
+    const fetchedTruncated = rawDeliveries.length > MAX_GROUNDED_DELIVERIES_FETCH;
+    const boundedDeliveries = fetchedTruncated
+      ? rawDeliveries.slice(0, MAX_GROUNDED_DELIVERIES_FETCH)
+      : rawDeliveries;
 
-    for (const d of currentDeliveries) {
-      if (
-        d.deliveryType === DeliveryType.NORMAL ||
-        d.deliveryType === DeliveryType.NO_BALL
-      ) {
-        if (d.runs === 4) totalFours += 1;
-        if (d.runs === 6) totalSixes += 1;
-      }
-      if (d.deliveryType === DeliveryType.WIDE) totalWides += 1;
-      if (d.deliveryType === DeliveryType.NO_BALL) totalNoBalls += 1;
-      if (d.deliveryType === DeliveryType.BYE) totalByes += 1;
-      if (d.deliveryType === DeliveryType.LEG_BYE) totalLegByes += 1;
-      totalWickets += d.wickets;
-      if (d.isLegal) {
-        legalBallsPerOver.set(
-          d.overNumber,
-          (legalBallsPerOver.get(d.overNumber) ?? 0) + 1
-        );
-      }
-    }
-
-    const overTotals = cards.oversTimeline.map((o) => {
-      const legalCount = legalBallsPerOver.get(o.over) ?? 0;
-      return {
-        overNumber: o.over,
-        runs: o.runs,
-        wickets: o.wickets,
-        legalBalls: legalCount,
-        completed: legalCount >= BALLS_PER_OVER,
-      };
-    });
-
-    const lastCompleted = [...overTotals]
-      .filter((o) => o.completed)
-      .sort((a, b) => b.overNumber - a.overNumber)[0];
-
-    const latest = currentDeliveries[currentDeliveries.length - 1];
     const aggRow = matchCounts[0] ?? {
       totalDeliveries: 0,
       totalFours: 0,
@@ -619,118 +952,15 @@ export const prismaAiRepository: AiRepository = {
       totalWickets: 0,
     };
 
-    return {
-      match: {
-        id: match.id,
-        title: match.title,
-        seriesName: match.seriesName,
-        format: match.format,
-        status: match.status,
-        venue: match.venue,
-        homeTeam: match.homeTeamName,
-        awayTeam: match.awayTeamName,
-        oversPerInnings: match.oversPerInnings,
-        currentInnings: match.currentInnings,
-        currentOver: match.currentOver,
-        currentBall: match.currentBall,
-        latestSeq: match.latestSeq,
-        tossNote: match.tossNote,
-        statusNote: match.statusNote,
-      },
-      innings: match.innings.map((inn) => {
-        const overs = getOversFromLegalBalls(inn.legalBalls);
-        return {
-          inningsNumber: inn.inningsNumber,
-          battingTeam: inn.battingTeam,
-          bowlingTeam: inn.bowlingTeam,
-          totalRuns: inn.totalRuns,
-          wickets: inn.wickets,
-          legalBalls: inn.legalBalls,
-          oversDisplay: overs.display,
-          runRate: calculateRunRate(inn.totalRuns, inn.legalBalls),
-          extras: inn.extras,
-          target: inn.target,
-          requiredRunRate: calculateRequiredRunRate(
-            inn.target,
-            inn.totalRuns,
-            inn.legalBalls,
-            match.oversPerInnings
-          ),
-          status: inn.status,
-        };
-      }),
-      currentInningsStats: activeInnings
-        ? {
-            inningsNumber: activeInnings.inningsNumber,
-            batting: cards.batting.map((b) => ({
-              name: b.name,
-              runs: b.runs,
-              balls: b.balls,
-              fours: b.fours,
-              sixes: b.sixes,
-              strikeRate: b.strikeRate,
-              isOnStrike: Boolean(b.isOnStrike),
-              isOut: Boolean(b.isOut),
-              ...(b.dismissalText ? { dismissalText: b.dismissalText } : {}),
-            })),
-            bowling: cards.bowling.map((bw) => ({
-              name: bw.name,
-              overs: bw.overs,
-              maidens: bw.maidens,
-              runs: bw.runs,
-              wickets: bw.wickets,
-              economy: bw.economy,
-              isCurrent: Boolean(bw.isCurrent),
-            })),
-            aggregates: {
-              totalDeliveries: currentDeliveries.length,
-              totalFours,
-              totalSixes,
-              totalWides,
-              totalNoBalls,
-              totalByes,
-              totalLegByes,
-              totalWickets,
-            },
-            overTotals,
-            lastCompletedOver: lastCompleted
-              ? {
-                  overNumber: lastCompleted.overNumber,
-                  runs: lastCompleted.runs,
-                  wickets: lastCompleted.wickets,
-                }
-              : null,
-            latestDelivery: latest
-              ? {
-                  seq: latest.seq,
-                  overBall: formatOverBall(latest.overNumber, latest.ballNumber),
-                  batter: latest.batter,
-                  bowler: latest.bowler,
-                  runs: latest.runs,
-                  extraRuns: latest.extraRuns,
-                  wickets: latest.wickets,
-                  deliveryType: latest.deliveryType,
-                  isLegal: latest.isLegal,
-                  wicketPlayer: latest.wicketPlayer,
-                  dismissalType: latest.dismissalType,
-                }
-              : null,
-            recentDeliveries: currentDeliveries.slice(-18).map((d) => ({
-              seq: d.seq,
-              overBall: formatOverBall(d.overNumber, d.ballNumber),
-              batter: d.batter,
-              bowler: d.bowler,
-              runs: d.runs,
-              extraRuns: d.extraRuns,
-              wickets: d.wickets,
-              deliveryType: d.deliveryType,
-              wicketPlayer: d.wicketPlayer,
-              dismissalType: d.dismissalType,
-            })),
-          }
-        : null,
+    return buildMatchGroundingContextFromData({
+      match,
+      innings: inningsAsc,
+      totalInningsCount,
+      groundedInnings,
+      deliveries: boundedDeliveries,
       matchAggregates: aggRow,
-    };
+      fetchedTruncated,
+    });
   },
 
   async getCompletedInningsGrounding(matchId: string, inningsNumber: number) {
